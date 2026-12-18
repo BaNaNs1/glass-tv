@@ -1,0 +1,29 @@
+--- a/app.js
++++ b/app.js
+@@ -10536,17 +10536,6 @@
+       return;
+     }
+ 
+-    if (sleepDimModalOpen) {
+-      var sdEl = findAttr(e.target, 'data-sdim');
+-      if (sdEl) {
+-        sleepDimModalIdx = +sdEl.getAttribute('data-sdim');
+-        sleepDimModalActivate();
+-      } else if (e.target === $('sleepDimModal')) {
+-        closeSleepDimModal();
+-      }
+-      return;
+-    }
+-
+     if (panelMode) {
+       if (e.target === $('shade')) {
+         closePanel();
+@@ -11360,7 +11349,7 @@
+   fitStage();
+   $('stageInner').addEventListener('scroll', lockStageScroll);
+   $('stage').addEventListener('scroll', lockStageScroll);
+-  if (document.fonts && document.fonts.ready) {
++  if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+     document.fonts.ready.then(function () {
+       cachedTabMetrics = null;
+       positionTabLens();
