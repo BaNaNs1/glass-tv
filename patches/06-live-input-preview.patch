@@ -1,0 +1,413 @@
+diff --git a/app.js b/app.js
+index 45a2fdc..8e38107 100644
+--- a/app.js
++++ b/app.js
+@@ -413,6 +413,7 @@
+     weatherUnit: 'auto',
+     showDate: true,
+     customWallpaperUrl: '',
++    livePreview: true,
+     customUploadSig: '',
+     jellyfinUrl: '',
+     jellyfinApiKey: '',
+@@ -691,6 +692,14 @@
+   var lastCatSig = '';
+   var channelsLoaded = false;
+   var channelsLoading = false;
++  var catSupportedWebos = '';
++  var pvDwellTimer = null;
++  var pvStartTimer = null;
++  var pvRetryTimer = null;
++  var pvGen = 0;
++  var pvActiveKey = '';
++  var PREVIEW_DWELL_MS = 450;
++  var PREVIEW_START_MS = 8000;
+   var bgBootTimer = null;
+   var restGridTimer = null;
+   var uncoverRefreshTimer = null;
+@@ -1156,12 +1165,12 @@
+     'theme', 'iconStyle', 'dockGlassLevel', 'wallpaper', 'customWallpaperUrl', 'wallRotateMin',
+     'haMode', 'metricsMode', 'metricsPos', 'startupTab', 'clockMode',
+     'showDate', 'showWeather', 'weatherSource', 'weatherCity', 'weatherUnit',
+-    'hideAppNames', 'hideUnusedInputs', 'sounds', 'showTips', 'nativeKeyboard',
++    'hideAppNames', 'hideUnusedInputs', 'livePreview', 'sounds', 'showTips', 'nativeKeyboard',
+     'animSpeed', 'scenicModeSec', 'idleDimMin', 'pixelShift',
+     'jellyfinUrl', 'jellyfinApiKey', 'jellyfinKeepShelf', 'jfEnabled'
+   ];
+   var DASH_NUM_KEYS = { wallpaper: true, wallRotateMin: true, startupTab: true, scenicModeSec: true, idleDimMin: true };
+-  var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
++  var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, livePreview: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
+   var lastSyncedDash = Object.create(null);
+ 
+   function dashValueForPref(k) {
+@@ -1262,6 +1271,10 @@
+           else if (k === 'showWeather') { out.clockChanged = true; out.weatherChanged = true; }
+           else if (k === 'hideAppNames' || k === 'showTips') out.visualChanged = true;
+           else if (k === 'hideUnusedInputs') out.dockChanged = true;
++          else if (k === 'livePreview') {
++            if (!raw) stopPreview();
++            else if (loaded) followPreview();
++          }
+         }
+       }
+       lastSyncedDash[k] = dashValueForPref(k);
+@@ -1415,6 +1428,7 @@
+     var cls = [
+       isPlain ? 'plain' : '',
+       tab === 1 ? 'library' : (tab === 2 ? 'inputs' : ''),
++      isLower ? 'lower' : '',
+       hasSubDock ? 'ha-subdock' : '',
+       jfShelfActive ? 'jf-shelf' : '',
+       (jfShelfActive && !prefs.jfShowDesc) ? 'jf-hide-desc' : '',
+@@ -1652,6 +1666,7 @@
+           if (hasV3 && typeof p.weatherCity === 'string') prefs.weatherCity = p.weatherCity;
+           if (hasV3 && (p.weatherUnit === 'auto' || p.weatherUnit === 'c' || p.weatherUnit === 'f')) prefs.weatherUnit = p.weatherUnit;
+           if (hasV3 && typeof p.customWallpaperUrl === 'string') prefs.customWallpaperUrl = sanitizeWallpaperUrl(p.customWallpaperUrl);
++          if (hasV3 && typeof p.livePreview === 'boolean') prefs.livePreview = p.livePreview;
+           if (hasV3 && typeof p.customUploadSig === 'string') prefs.customUploadSig = p.customUploadSig;
+           if (hasV3 && typeof p.jellyfinUrl === 'string') prefs.jellyfinUrl = sanitizeJellyfinUrl(p.jellyfinUrl);
+           if (hasV3 && typeof p.jellyfinApiKey === 'string') prefs.jellyfinApiKey = sanitizeJellyfinApiKey(p.jellyfinApiKey);
+@@ -2254,6 +2269,7 @@
+ 
+       $('fault').className = 'glass-surface';
+       if (cat && cat.wheelDirection) wheelDirection = cat.wheelDirection;
++      if (cat && cat.supported && cat.supported.webos) catSupportedWebos = String(cat.supported.webos);
+       var sig = computeCatalogueSig(cat);
+       var firstLoad = !loaded;
+       if (silent && loaded && sig === lastCatSig) {
+@@ -2774,6 +2790,193 @@
+     lastLensNav = nav;
+   }
+ 
++  function useOldBroadcast() {
++    if (catSupportedWebos) return parseInt(catSupportedWebos, 10) <= 4;
++    var ua = (typeof navigator !== 'undefined' && navigator && navigator.userAgent) ? String(navigator.userAgent) : '';
++    return /Chrome\/(3[0-9]|4[0-9]|5[0-9]|6[0-8])\./.test(ua);
++  }
++  function anyModalOrOverlayOpen() {
++    return !!(panelMode || searchOpen || haDrawerOpen || wallModalOpen || nightModalOpen || scenicModalOpen ||
++      colorModalOpen || variantModalOpen || inputColorModalOpen || haModeModalOpen || metricsModalOpen ||
++      widgetsModalOpen || mediaModalOpen || topShelfModalOpen || topShelfUsersModalOpen ||
++      advModalOpen || tileVisualsModalOpen || mergeModalOpen || unmergeModalOpen || hideAppsModalOpen ||
++      hideHaModalOpen || svgModalOpen || themeModalOpen || statusBarModalOpen || arrangeMode ||
++      haArrangeMode || haSubArrangeMode || scenicModeActive || frameModeActive || sleepDimActive);
++  }
++  function getPreviewTarget() {
++    if (prefs.livePreview === false || !loaded || covered || document.hidden || zone !== 'grid' || anyModalOrOverlayOpen()) return null;
++    if (tab !== 0 && tab !== 2) return null;
++    var it = view[index];
++    if (!it) return null;
++    if (it.kind === 'input' && it.tuner) {
++      return {
++        mode: 'video', kind: 'tuner', key: 'tuner:' + it.id,
++        mime: useOldBroadcast() ? 'service/webos-broadcast' : 'service/webos-broadcast-preview',
++        fallbackMime: 'service/webos-broadcast',
++        src: 'tv://',
++        fallbackSrc: (allChannels.length && allChannels[0] && allChannels[0].id) ? ('tv://' + allChannels[0].id) : '',
++        badge: 'LIVE TV', title: it.title
++      };
++    }
++    if (it.kind === 'input' && !it.tuner) {
++      var labelStr = String(it.id || '') + ' ' + String(it.title || '');
++      var cm = labelStr.match(/comp(?:onent)?[\s_-]*([1-9])?/i);
++      if (cm) {
++        var compN = cm[1] || '1';
++        return { mode: 'video', kind: 'ext', key: 'ext:comp:' + compN, mime: 'service/webos-external', fallbackMime: '', src: 'ext://comp:' + compN, fallbackSrc: '', badge: 'COMPONENT', title: it.title, unused: !!it.unused };
++      }
++      var am = labelStr.match(/(?:^|[^a-z])(av|composite)[\s_-]*([1-9])?/i);
++      if (am) {
++        var avN = am[2] || '1';
++        return { mode: 'video', kind: 'ext', key: 'ext:av:' + avN, mime: 'service/webos-external', fallbackMime: '', src: 'ext://av:' + avN, fallbackSrc: '', badge: 'AV', title: it.title, unused: !!it.unused };
++      }
++      var hm = labelStr.match(/hdmi[\s_-]*([1-9])/i);
++      var port = (it.port > 0 && !isWirelessOrMiscInput(it)) ? it.port : (hm ? parseInt(hm[1], 10) : 0);
++      if (port > 0) {
++        return { mode: 'video', kind: 'hdmi', key: 'hdmi:' + port, mime: 'service/webos-external', fallbackMime: '', src: 'ext://hdmi:' + port, fallbackSrc: '', badge: 'HDMI ' + port, title: it.title, unused: !!it.unused };
++      }
++      return { mode: 'card', kind: 'input-card', key: 'incard:' + it.id, badge: it.brand === 'airplay' ? 'AIRPLAY' : (it.brand === 'screenshare' ? 'SCREEN SHARE' : 'INPUT'), title: it.title, sub: it.desc || (it.unused ? 'Ready when connected' : 'Press OK to open'), logo: it.icon || '', brand: it.brand || 'hdmi' };
++    }
++    if (it.kind === 'channel' && it.id) {
++      return { mode: 'video', kind: 'channel', key: 'ch:' + it.id, mime: useOldBroadcast() ? 'service/webos-broadcast' : 'service/webos-broadcast-preview', fallbackMime: 'service/webos-broadcast', src: 'tv://' + it.id, fallbackSrc: '', badge: it.radio ? 'RADIO' : (it.channelNumber ? 'CH ' + it.channelNumber : 'TV'), title: it.title };
++    }
++    return null;
++  }
++  function ensurePreviewVideo() {
++    var v = $('pvVideo');
++    if (v) return v;
++    var frame = $('pvFrame');
++    if (!frame) return null;
++    v = document.createElement('video');
++    v.id = 'pvVideo';
++    v.muted = true;
++    v.defaultMuted = true;
++    v.setAttribute('muted', '');
++    if (frame.firstChild) frame.insertBefore(v, frame.firstChild);
++    else frame.appendChild(v);
++    return v;
++  }
++  function releasePreviewVideo() {
++    var v = $('pvVideo');
++    if (!v) return;
++    v.onplaying = null; v.oncanplay = null; v.onloadeddata = null; v.onerror = null;
++    v.onwaiting = null; v.onstalled = null; v.ontimeupdate = null; v.onloadedmetadata = null;
++    v.onended = null; v.onseeked = null;
++    try { v.pause(); } catch (e) {}
++    while (v.firstChild) v.removeChild(v.firstChild);
++    if (v.getAttribute('src') !== null) v.removeAttribute('src');
++    try { v.load(); } catch (e) {}
++  }
++  function stopPreview() {
++    pvGen++;
++    clearTimeout(pvDwellTimer); clearTimeout(pvStartTimer); clearTimeout(pvRetryTimer);
++    pvDwellTimer = null; pvStartTimer = null; pvRetryTimer = null;
++    pvActiveKey = '';
++    releasePreviewVideo();
++    var box = $('inputPreview');
++    if (box) { box.className = ''; box.setAttribute('aria-hidden', 'true'); }
++  }
++  function showCardPreview(target, gen) {
++    if (gen !== pvGen || covered || document.hidden) return;
++    releasePreviewVideo();
++    var box = $('inputPreview');
++    if (!box) return;
++    text($('pvBadge'), target.badge || '');
++    text($('pvTitle'), target.title || '');
++    text($('pvCardSub'), target.sub || '');
++    var logoBox = $('pvCardLogo');
++    var fbBrand = target.brand || 'tv';
++    if (logoBox) {
++      logoBox.innerHTML = '';
++      if (target.logo) {
++        var img = document.createElement('img');
++        img.alt = '';
++        img.src = target.logo;
++        img.onerror = function () {
++          logoBox.innerHTML = '';
++          var fb = GlassLogos.buildBrandSvg(fbBrand, 'logo-sm') || GlassLogos.buildBrandSvg('tv', 'logo-sm');
++          if (fb) logoBox.appendChild(fb);
++        };
++        logoBox.appendChild(img);
++      } else {
++        var tvSvg = GlassLogos.buildBrandSvg(fbBrand, 'logo-sm') || GlassLogos.buildBrandSvg('tv', 'logo-sm');
++        if (tvSvg) logoBox.appendChild(tvSvg);
++      }
++    }
++    box.className = 'on card-mode pv-input';
++    box.setAttribute('aria-hidden', 'false');
++  }
++  function startVideoPreview(target, gen, retried, mimeOverride, srcOverride) {
++    if (gen !== pvGen || covered || document.hidden) return;
++    if (window.Glasshouse && Glasshouse._isMock) {
++      showCardPreview({ mode: 'card', kind: target.kind, key: target.key, badge: target.badge, title: 'Live Preview (' + target.badge + ')', sub: 'Hardware preview runs on webOS TV', logo: '', brand: target.kind === 'tuner' || target.kind === 'channel' ? 'tv' : 'hdmi' }, gen);
++      return;
++    }
++    var box = $('inputPreview');
++    var v = ensurePreviewVideo();
++    if (!box || !v) return;
++    releasePreviewVideo();
++    text($('pvBadge'), target.badge || '');
++    text($('pvTitle'), target.title || '');
++    text($('pvNote'), target.unused ? 'No signal' : 'No picture');
++    box.className = 'on';
++    box.setAttribute('aria-hidden', 'false');
++    v.muted = true;
++    v.defaultMuted = true;
++    try { v.volume = 0; } catch (e) {}
++    var mime = mimeOverride || target.mime;
++    var src = srcOverride || target.src;
++    var s = document.createElement('source');
++    s.setAttribute('type', mime);
++    s.setAttribute('src', src);
++    v.appendChild(s);
++    clearTimeout(pvStartTimer);
++    pvStartTimer = setTimeout(function () {
++      if (gen !== pvGen) return;
++      text($('pvNote'), target.unused ? 'No signal' : 'No picture');
++      box.classList.add('blank');
++    }, PREVIEW_START_MS);
++    function markLive() {
++      if (gen !== pvGen) return;
++      clearTimeout(pvStartTimer);
++      box.classList.remove('blank');
++      box.classList.add('pv-live');
++    }
++    v.onplaying = v.oncanplay = v.onloadeddata = markLive;
++    v.onerror = function () {
++      if (gen !== pvGen) return;
++      clearTimeout(pvStartTimer);
++      if (!retried) {
++        releasePreviewVideo();
++        var nextMime = (target.fallbackMime && mime !== target.fallbackMime) ? target.fallbackMime : mime;
++        var nextSrc = (target.fallbackSrc && src !== target.fallbackSrc) ? target.fallbackSrc : src;
++        pvRetryTimer = setTimeout(function () { pvRetryTimer = null; startVideoPreview(target, gen, true, nextMime, nextSrc); }, 300);
++      } else {
++        releasePreviewVideo();
++        text($('pvNote'), target.unused ? 'No signal' : 'No picture');
++        box.classList.add('blank');
++      }
++    };
++    try { v.load(); } catch (e) {}
++    try { var pr = v.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
++  }
++  function followPreview() {
++    var target = getPreviewTarget();
++    if (!target) {
++      if (pvActiveKey || pvDwellTimer || pvStartTimer || pvRetryTimer) stopPreview();
++      return;
++    }
++    if (target.key === pvActiveKey) return;
++    stopPreview();
++    pvActiveKey = target.key;
++    var gen = ++pvGen;
++    if (target.mode === 'card') {
++      pvDwellTimer = setTimeout(function () { pvDwellTimer = null; showCardPreview(target, gen); }, 140);
++    } else {
++      pvDwellTimer = setTimeout(function () { pvDwellTimer = null; startVideoPreview(target, gen, false, '', ''); }, PREVIEW_DWELL_MS);
++    }
++  }
++
+   function updateFocus(immediateHero) {
+     var vis = getVisibleTabs();
+ 
+@@ -2881,6 +3084,7 @@
+     }
+ 
+     pointerArmed = false;
++    followPreview();
+   }
+ 
+   // ------------------------------------------------------------------
+@@ -3563,6 +3767,7 @@
+   var ccOriginOrder = [];
+ 
+   function openPanel(mode) {
++    stopPreview();
+     panelMode = mode;
+     panelIndex = 0;
+     ccArrangeMode = false;
+@@ -4050,6 +4255,7 @@
+   }
+ 
+   function openSearch() {
++    stopPreview();
+     searchOpen = true;
+     searchText = '';
+     var nat = !!prefs.nativeKeyboard;
+@@ -6575,6 +6781,7 @@
+       { cat: 'Interface & UI', id: 'nativeKb',    icon: 'tiles', title: 'Native LG Keyboard', desc: 'Use TV system keyboard', toggle: !!prefs.nativeKeyboard },
+       { cat: 'Interface & UI', id: 'hideAppNames', icon: 'tiles', title: 'Hide App Names', desc: 'Hide app labels (keeps inputs)', toggle: !!prefs.hideAppNames },
+       { cat: 'Interface & UI', id: 'startupTab',  icon: 'home', title: 'Startup Tab', desc: 'Default tab on wake', pill: tabLbl },
++      { cat: 'Interface & UI', id: 'livePreview', icon: 'hdmi', title: 'Live Input Preview', desc: 'Preview HDMI & Live TV when focused', toggle: prefs.livePreview !== false },
+       { cat: 'Interface & UI', id: 'hideInputs',  icon: 'hdmi', title: 'Hide Unplugged Inputs', desc: 'Hide inactive HDMI ports', toggle: prefs.hideUnusedInputs !== false },
+       { cat: 'Interface & UI', id: 'manageSvgs',  icon: 'tiles', title: 'Manage SVG Icons', desc: 'Custom vector tile icons', pill: genCount ? (genCount + ' Custom') : 'Manage \u203A' },
+       { cat: 'System & Maintenance', id: 'refreshCat',  icon: 'wall', title: 'Refresh TV Catalogue', desc: 'Rescan apps, inputs & lights', pill: 'Refresh' },
+@@ -6768,6 +6975,13 @@
+       makeView(false);
+       renderAdvModal();
+       toast('Hide Unplugged Inputs: ' + (prefs.hideUnusedInputs ? 'On' : 'Off'));
++    } else if (it.id === 'livePreview') {
++      prefs.livePreview = prefs.livePreview === false;
++      savePrefs();
++      if (!prefs.livePreview) stopPreview();
++      else followPreview();
++      renderAdvModal();
++      toast('Live Input Preview: ' + (prefs.livePreview ? 'On' : 'Off'));
+     } else if (it.id === 'refreshCat') {
+       channelsLoaded = false;
+       loadCatalogue(null, true);
+@@ -6821,7 +7035,7 @@
+         showMetrics: false, metricsMode: 'off', metricsPos: 'left', debugMode: false, nativeKeyboard: false,
+         iconStyle: 'branded', clock24: true, clockMode: '24h', showWeather: true,
+         showDate: true, sounds: false, showTips: false, hideAppNames: false, dockGlassFx: true, dockGlassLevel: 'high', animSpeed: 'normal',
+-        startupTab: 0, hideUnusedInputs: false, pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
++        startupTab: 0, hideUnusedInputs: false, livePreview: true, pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
+         scenicHeaderOpacity: 20, scenicHideHeader: 'none', scenicHideDate: false, scenicHideClock: false, scenicHideWeather: false,
+         scenicDockOpacity: 20, scenicAnimSpeed: 'slow', scenicWallRotateMin: 0,
+         haMode: 'left', tileOpacity: 100, tileGloss: 55, dockOpacity: 22, tileRadius: 24,
+@@ -11101,6 +11315,7 @@
+     clearTimeout(frostTimer);
+     if (advScrollAnim) { cancelAnimationFrame(advScrollAnim); advScrollAnim = null; }
+     stopMetricsPoll();
++    stopPreview();
+     showToken++;
+   }
+ 
+@@ -11344,6 +11559,7 @@
+       tileOpacity: prefs.tileOpacity,
+       tileGloss: prefs.tileGloss,
+       wallRotateMin: prefs.wallRotateMin,
++      livePreview: prefs.livePreview !== false,
+       haDrawerOpen: haDrawerOpen,
+       haArrangeMode: haArrangeMode,
+       haCount: haEntities.length,
+diff --git a/index.html b/index.html
+index a87c9ab..72ea837 100644
+--- a/index.html
++++ b/index.html
+@@ -545,6 +545,14 @@
+       <p>Waiting for Glasshouse on the TV. Hold the Home button at any time to return to LG Home.</p>
+     </section>
+   </div>
++  <div id="inputPreview" aria-hidden="true">
++    <div id="pvFrame">
++      <video id="pvVideo" muted></video>
++      <div id="pvCard"><div id="pvCardLogo"></div><div id="pvCardSub"></div></div>
++      <div id="pvNote">No picture</div>
++      <div id="pvMeta"><span id="pvBadge"></span><span id="pvTitle"></span></div>
++    </div>
++  </div>
+ </div>
+ 
+ <script src="logos.js"></script>
+diff --git a/launcher.json b/launcher.json
+index 9a7a466..65bebac 100644
+--- a/launcher.json
++++ b/launcher.json
+@@ -300,6 +300,13 @@
+       "label": "Keep Top Shelf Recommendations Up",
+       "help": "Keep the Jellyfin Top Shelf suggestion and background visible on Home even when moving to other tiles. Clears when switching away from Home.",
+       "default": false
++    },
++    {
++      "key": "livePreview",
++      "type": "toggle",
++      "label": "Live Input Preview",
++      "help": "Preview HDMI inputs and Live TV channels when focused.",
++      "default": true
+     }
+   ]
+ }
+diff --git a/styles.css b/styles.css
+index 91dc0b7..e2c37cf 100644
+--- a/styles.css
++++ b/styles.css
+@@ -7294,3 +7294,29 @@ body.is-covered * {
+ #mediaModalGrid {
+   margin-top: 18px;
+ }
++
++/* Live Input Preview */
++#inputPreview { position: absolute; right: 108px; top: 174px; width: 356px; height: 200px; z-index: 6; display: none; pointer-events: none; }
++#inputPreview.on { display: block; }
++#stageInner.inputs + #inputPreview { top: 126px; width: 320px; height: 180px; }
++#stageInner.lower + #inputPreview { top: auto; bottom: 72px; right: 108px; width: 320px; height: 180px; }
++body.panel-open #inputPreview, body.search-open #inputPreview, body.is-covered #inputPreview { display: none !important; }
++#pvFrame { position: relative; width: 100%; height: 100%; background: transparent; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6); }
++#pvFrame:after { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: 0; border: 1px solid rgba(255, 255, 255, 0.24); pointer-events: none; }
++#inputPreview.card-mode #pvFrame { background: #080c14; border-radius: 18px; overflow: hidden; }
++#inputPreview.card-mode #pvFrame:after { border-radius: 18px; }
++#pvVideo { display: block; width: 100%; height: 100%; background: transparent; }
++#inputPreview.card-mode #pvVideo { display: none; }
++#pvCard { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; padding: 20px 22px 54px; text-align: center; background: linear-gradient(155deg, rgba(28, 44, 78, 0.96), rgba(12, 18, 34, 0.98)); }
++#inputPreview.card-mode #pvCard { display: -webkit-flex; display: flex; -webkit-flex-direction: column; flex-direction: column; -webkit-align-items: center; align-items: center; -webkit-justify-content: center; justify-content: center; }
++#pvCardLogo { max-width: 180px; max-height: 72px; margin-bottom: 10px; }
++#pvCardLogo img { max-width: 170px; max-height: 68px; display: block; margin: 0 auto; }
++#pvCardLogo svg { max-width: 120px; max-height: 54px; display: block; margin: 0 auto; }
++#pvCardSub { font-size: 16px; color: rgba(235, 241, 255, 0.84); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
++#pvNote { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: #10141f; color: rgba(255, 255, 255, 0.56); font-size: 20px; font-weight: 600; text-align: center; line-height: 180px; }
++#inputPreview.blank #pvNote { display: block; }
++#pvMeta { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 14px 10px; background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.78) 100%); display: -webkit-flex; display: flex; -webkit-align-items: center; align-items: center; white-space: nowrap; overflow: hidden; }
++#pvBadge { display: inline-block; -webkit-flex: 0 0 auto; flex: 0 0 auto; margin-right: 8px; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #fff; background: rgba(255, 255, 255, 0.22); border: 1px solid rgba(255, 255, 255, 0.28); }
++#inputPreview.pv-live #pvBadge { background: rgba(16, 185, 129, 0.82); border-color: rgba(167, 243, 208, 0.55); }
++#inputPreview.pv-input #pvBadge { background: rgba(59, 130, 246, 0.82); border-color: rgba(191, 219, 254, 0.45); }
++#pvTitle { font-size: 15px; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; }
