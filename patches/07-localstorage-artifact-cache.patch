@@ -1,0 +1,467 @@
+diff --git a/app.js b/app.js
+index 45a2fdc..a325053 100644
+--- a/app.js
++++ b/app.js
+@@ -12,6 +12,63 @@
+   var PREFS_V2_KEY = 'glasstv_prefs_v2';
+   var PREFS_V1_KEY = 'glasstv_prefs_v1';
+   var RECENTS_KEY = 'glasstv_recents_v1';
++  var LS_PREFS = 'glasstv_fast_prefs_v1';
++  var LS_CAT = 'glasstv_fast_cat_v1';
++  var LS_FROST = 'glasstv_fast_frost_v1';
++  var LS_DOCK = 'glasstv_fast_dock_v1';
++  var LS_WX = 'glasstv_fast_wx_v1';
++  var LS_HA = 'glasstv_fast_ha_v1';
++  var LS_CH = 'glasstv_fast_ch_v1';
++
++  function lsReadJson(key) {
++    try {
++      if (typeof localStorage === 'undefined') return null;
++      var raw = localStorage.getItem(key);
++      return raw ? JSON.parse(raw) : null;
++    } catch (e) { return null; }
++  }
++  function lsWriteJson(key, val) {
++    try {
++      if (typeof localStorage === 'undefined') return false;
++      localStorage.setItem(key, JSON.stringify(val));
++      return true;
++    } catch (e) { return false; }
++  }
++  function lsGetLru(key, entryKey) {
++    var box = lsReadJson(key);
++    if (!box || !box.map || typeof box.map !== 'object') return '';
++    return typeof box.map[entryKey] === 'string' ? box.map[entryKey] : '';
++  }
++  function lsSetLru(key, entryKey, value, maxEntries) {
++    if (!entryKey || typeof value !== 'string' || !value) return;
++    var box = lsReadJson(key);
++    if (!box || !box.map || typeof box.map !== 'object' || !Array.isArray(box.order)) {
++      box = { order: [], map: {} };
++    }
++    var nextOrder = [];
++    for (var i = 0; i < box.order.length; i++) {
++      if (box.order[i] !== entryKey && typeof box.map[box.order[i]] === 'string') {
++        nextOrder.push(box.order[i]);
++      }
++    }
++    nextOrder.push(entryKey);
++    box.map[entryKey] = value;
++    var limit = maxEntries || 4;
++    while (nextOrder.length > limit) {
++      var dropKey = nextOrder.shift();
++      delete box.map[dropKey];
++    }
++    box.order = nextOrder;
++    if (!lsWriteJson(key, box)) {
++      var single = {};
++      single[entryKey] = value;
++      lsWriteJson(key, { order: [entryKey], map: single });
++    }
++  }
++  function sameVal(a, b) {
++    if (a === b) return true;
++    try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
++  }
+ 
+   var WALLPAPERS = [
+     { id: 'fjord',         name: 'Fjord Twilight',   url: 'assets/wallpapers/1080p/fjord.jpg',         thumb: 'assets/wallpapers/thumbs/fjord.jpg' },
+@@ -689,6 +746,7 @@
+   var covered = false;
+   var catalogueSeq = 0;
+   var lastCatSig = '';
++  var lastChSig = '';
+   var channelsLoaded = false;
+   var channelsLoading = false;
+   var bgBootTimer = null;
+@@ -1116,9 +1174,21 @@
+       setDockGlassCss('');
+       return;
+     }
+-    if (frostCache[url]) {
+-      setFrostCss(frostCache[url]);
+-      setDockGlassCss(dockGlassCache[url] || '');
++    var lvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
++    var needDock = (lvl === 'ultra' || lvl === 'high');
++    var memFrost = frostCache[url] || '';
++    var memDock = dockGlassCache[url] || '';
++    if (!memFrost) {
++      memFrost = lsGetLru(LS_FROST, url);
++      if (memFrost) frostCache[url] = memFrost;
++    }
++    if (needDock && !memDock) {
++      memDock = lsGetLru(LS_DOCK, url);
++      if (memDock) dockGlassCache[url] = memDock;
++    }
++    if (memFrost && (!needDock || memDock)) {
++      setFrostCss(memFrost);
++      setDockGlassCss(needDock ? memDock : '');
+       return;
+     }
+     clearTimeout(frostTimer);
+@@ -1127,17 +1197,20 @@
+       var img = new Image();
+       if (url.indexOf('http') === 0) img.crossOrigin = 'anonymous';
+       img.onload = function () {
+-        var lvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
+-        var dataUrl = bakeFrostFromImage(img);
+-        var dockUrl = (lvl === 'ultra' || lvl === 'high') ? bakeDockRefractionFromImage(img) : '';
++        var curLvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
++        var wantDock = (curLvl === 'ultra' || curLvl === 'high');
++        var dataUrl = memFrost || bakeFrostFromImage(img);
++        var dockUrl = wantDock ? (memDock || bakeDockRefractionFromImage(img)) : '';
+         if (dataUrl) {
+           var fk = Object.keys(frostCache);
+           if (fk.length >= 2) delete frostCache[fk[0]];
+           frostCache[url] = dataUrl;
++          lsSetLru(LS_FROST, url, dataUrl, 4);
+           if (dockUrl) {
+             var dk = Object.keys(dockGlassCache);
+             if (dk.length >= 2) delete dockGlassCache[dk[0]];
+             dockGlassCache[url] = dockUrl;
++            lsSetLru(LS_DOCK, url, dockUrl, 4);
+           }
+           if (activeFrostUrl === url && !covered) {
+             setFrostCss(dataUrl);
+@@ -1272,7 +1345,12 @@
+     return out;
+   }
+ 
++  function saveLocalPrefsCache() {
++    lsWriteJson(LS_PREFS, { prefs: prefs, recentIds: recentIds });
++  }
++
+   function savePrefs() {
++    saveLocalPrefsCache();
+     Glasshouse.storage.set(PREFS_KEY, prefs);
+     syncDashboardSettingsToStorage(false);
+   }
+@@ -1543,7 +1621,7 @@
+           if (TILE_STYLES.some(function (ts) { return ts.id === p.iconStyle; }) && p.iconStyle !== prefs.iconStyle) { prefs.iconStyle = p.iconStyle; dockChanged = true; visualChanged = true; }
+           if (hasV3 && (p.animSpeed === 'normal' || p.animSpeed === 'fast' || p.animSpeed === 'instant')) { prefs.animSpeed = p.animSpeed; visualChanged = true; }
+           if (hasV3 && (p.startupTab === 0 || p.startupTab === 1 || p.startupTab === 2)) { prefs.startupTab = p.startupTab; }
+-          if (hasV3 && typeof p.hideUnusedInputs === 'boolean') { prefs.hideUnusedInputs = p.hideUnusedInputs; dockChanged = true; }
++          if (hasV3 && typeof p.hideUnusedInputs === 'boolean' && p.hideUnusedInputs !== prefs.hideUnusedInputs) { prefs.hideUnusedInputs = p.hideUnusedInputs; dockChanged = true; }
+           if (hasV3 && typeof p.hideAppNames === 'boolean') { prefs.hideAppNames = p.hideAppNames; visualChanged = true; }
+           if (hasV3 && (p.dockGlassLevel === 'ultra' || p.dockGlassLevel === 'high' || p.dockGlassLevel === 'lite' || p.dockGlassLevel === 'off')) {
+             prefs.dockGlassLevel = p.dockGlassLevel;
+@@ -1565,12 +1643,12 @@
+           if (hasV3 && (p.scenicAnimSpeed === 'slow' || p.scenicAnimSpeed === 'normal' || p.scenicAnimSpeed === 'fast' || p.scenicAnimSpeed === 'instant')) { prefs.scenicAnimSpeed = p.scenicAnimSpeed; }
+           if (hasV3 && typeof p.scenicWallRotateMin === 'number' && [0, 1, 3, 5, 10, 15, 30].indexOf(p.scenicWallRotateMin) !== -1) { prefs.scenicWallRotateMin = p.scenicWallRotateMin; }
+           if (hasV3 && Array.isArray(p.hiddenAppIds)) {
+-            prefs.hiddenAppIds = p.hiddenAppIds.filter(function (x) { return typeof x === 'string' && x; });
+-            dockChanged = true;
++            var nextHa = p.hiddenAppIds.filter(function (x) { return typeof x === 'string' && x; });
++            if (!sameVal(nextHa, prefs.hiddenAppIds)) { prefs.hiddenAppIds = nextHa; dockChanged = true; }
+           }
+           if (hasV3 && Array.isArray(p.homeHiddenAppIds)) {
+-            prefs.homeHiddenAppIds = p.homeHiddenAppIds.filter(function (x) { return typeof x === 'string' && x; });
+-            dockChanged = true;
++            var nextHh = p.homeHiddenAppIds.filter(function (x) { return typeof x === 'string' && x; });
++            if (!sameVal(nextHh, prefs.homeHiddenAppIds)) { prefs.homeHiddenAppIds = nextHh; dockChanged = true; }
+           }
+           if (hasV3 && Array.isArray(p.hiddenHaIds)) {
+             prefs.hiddenHaIds = p.hiddenHaIds.filter(function (x) { return typeof x === 'string' && x; });
+@@ -1616,20 +1694,20 @@
+             prefs.ccOrder = p.ccOrder.filter(function (x) { return typeof x === 'string' && x; });
+           }
+           if (hasV3 && p.groupChoice && typeof p.groupChoice === 'object') {
+-            prefs.groupChoice = extend({}, p.groupChoice);
+-            dockChanged = true;
++            var nextGc = extend({}, p.groupChoice);
++            if (!sameVal(nextGc, prefs.groupChoice)) { prefs.groupChoice = nextGc; dockChanged = true; }
+           }
+           if (hasV3 && p.groupAppearance && typeof p.groupAppearance === 'object') {
+-            prefs.groupAppearance = extend({}, p.groupAppearance);
+-            dockChanged = true;
++            var nextGa = extend({}, p.groupAppearance);
++            if (!sameVal(nextGa, prefs.groupAppearance)) { prefs.groupAppearance = nextGa; dockChanged = true; }
+           }
+           if (hasV3 && p.inputColors && typeof p.inputColors === 'object') {
+-            prefs.inputColors = extend({}, p.inputColors);
+-            dockChanged = true;
++            var nextIc = extend({}, p.inputColors);
++            if (!sameVal(nextIc, prefs.inputColors)) { prefs.inputColors = nextIc; dockChanged = true; }
+           }
+           if (hasV3 && Array.isArray(p.favoriteChannels)) {
+-            prefs.favoriteChannels = p.favoriteChannels.filter(function (x) { return typeof x === 'string' && x; });
+-            dockChanged = true;
++            var nextFc = p.favoriteChannels.filter(function (x) { return typeof x === 'string' && x; });
++            if (!sameVal(nextFc, prefs.favoriteChannels)) { prefs.favoriteChannels = nextFc; dockChanged = true; }
+           }
+           if (hasV3 && (p.haMode === 'left' || p.haMode === 'right' || p.haMode === 'tiles' || p.haMode === 'dock' || p.haMode === 'off') && p.haMode !== prefs.haMode) {
+             prefs.haMode = p.haMode;
+@@ -1643,8 +1721,8 @@
+             prefs.haColors = extend({}, p.haColors);
+           }
+           if (hasV3 && Array.isArray(p.customGroups)) {
+-            prefs.customGroups = p.customGroups.slice();
+-            dockChanged = true;
++            var nextCg = p.customGroups.slice();
++            if (!sameVal(nextCg, prefs.customGroups)) { prefs.customGroups = nextCg; dockChanged = true; }
+           }
+           if (hasV3 && typeof p.pixelShift === 'boolean') prefs.pixelShift = p.pixelShift;
+           if (hasV3 && typeof p.showWeather === 'boolean') prefs.showWeather = p.showWeather;
+@@ -1684,15 +1762,18 @@
+         if (dashRes.dockChanged) dockChanged = true;
+         if (dashRes.clockChanged) clockChanged = true;
+         if (dashRes.anyChanged) Glasshouse.storage.set(PREFS_KEY, prefs);
++        saveLocalPrefsCache();
+         syncDashboardSettingsToStorage(false);
+         checkCustomWallpaperUpload();
+         if (Array.isArray(all[RECENTS_KEY])) {
+           recentIds = all[RECENTS_KEY].slice(0, 8);
++          saveLocalPrefsCache();
+         }
+       }
+       if (visualChanged) applyThemeAndWall();
+       if (clockChanged) updateClock();
+       if (dockChanged && loaded) {
++        tabDomCache = [null, null, null];
+         heroKey = '';
+         makeView();
+       } else if (visualChanged && loaded && zone === 'grid' && view[index]) {
+@@ -2073,6 +2154,7 @@
+       statusPillFlip();
+       return;
+     }
++    lsWriteJson(LS_WX, w);
+     var tempVal = typeof w.temp === 'number' ? Math.round(w.temp) + '°' : esc(String(w.temp));
+     var sub = [w.condition, w.city].filter(Boolean).join(' · ');
+     var wasEmpty = box.classList.contains('empty');
+@@ -2210,17 +2292,46 @@
+     };
+   }
+ 
+-  function loadChannels(cb) {
+-    if (channelsLoading) {
+-      if (cb) cb();
+-      return;
++  function hydrateWeatherFromCache() {
++    if (!prefs.showWeather) return;
++    var cached = lsReadJson(LS_WX);
++    if (cached && typeof cached === 'object' && cached.temp !== undefined && cached.temp !== null) {
++      renderWeatherData(null, cached);
+     }
++  }
++
++  function computeChannelsSig(list) {
++    var arr = Array.isArray(list) ? list : [];
++    var lim = Math.min(arr.length, 48);
++    var s = arr.length + '|';
++    for (var i = 0; i < lim; i++) {
++      if (arr[i]) s += arr[i].id + ',' + (arr[i].number || '') + ',' + (arr[i].title || '') + ';';
++    }
++    return s;
++  }
++
++  function hydrateChannelsFromCache() {
++    var cachedCh = lsReadJson(LS_CH);
++    if (cachedCh && Array.isArray(cachedCh.list)) {
++      allChannels = cachedCh.list.map(makeChannelItem);
++      lastChSig = cachedCh.sig || computeChannelsSig(cachedCh.list);
++    }
++  }
++
++  function loadChannels(cb) {
++    if (channelsLoading) { if (cb) cb(); return; }
+     channelsLoading = true;
+     Glasshouse.channels(function (chErr, channels) {
+       channelsLoading = false;
+       channelsLoaded = true;
+-      allChannels = (!chErr && Array.isArray(channels)) ? channels.map(makeChannelItem) : [];
+-      if (tab === 2 && loaded) makeView();
++      var rawList = (!chErr && Array.isArray(channels)) ? channels : [];
++      var sig = computeChannelsSig(rawList);
++      var changed = (sig !== lastChSig);
++      lastChSig = sig;
++      allChannels = rawList.map(makeChannelItem);
++      lsWriteJson(LS_CH, { sig: sig, list: rawList.slice(0, 48) });
++      if (changed) tabDomCache[2] = null;
++      if (tab === 2 && loaded && changed) makeView();
+       if (searchOpen) updateSearch();
+       if (cb) cb();
+     });
+@@ -2240,6 +2351,32 @@
+     return s;
+   }
+ 
++  function applyCataloguePayload(cat, firstLoad, sig) {
++    if (!cat || typeof cat !== 'object') return;
++    if (cat.wheelDirection) wheelDirection = cat.wheelDirection;
++    lastCatSig = sig || computeCatalogueSig(cat);
++    var visibleApps = (cat.apps || []).filter(function (a) {
++      if (a.hidden) return false;
++      var id = String(a.id || '').toLowerCase();
++      if (id === 'com.webos.app.voice' || id === 'com.webos.app.search') return false;
++      return true;
++    }).map(makeAppItem).filter(function (a) {
++      return a.brand !== 'searchapp';
++    });
++    mainApps = visibleApps.filter(function (a) { return !a.folder; });
++    folderApps = visibleApps.filter(function (a) { return a.folder; });
++    allApps = mainApps.concat(folderApps);
++    allInputs = (cat.inputs || []).filter(function (d) {
++      if (d.hidden) return false;
++      var id = String(d.id || '').toLowerCase();
++      var title = String(d.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
++      if (id.indexOf('allinput') !== -1 || title === 'all inputs') return false;
++      return true;
++    }).map(makeInputItem);
++    loaded = true;
++    makeView(firstLoad && tab === 0);
++  }
++
+   function loadCatalogue(cb, silent) {
+     var seq = ++catalogueSeq;
+     Glasshouse.catalogue(function (err, cat) {
+@@ -2260,30 +2397,8 @@
+         if (cb) cb();
+         return;
+       }
+-      lastCatSig = sig;
+-
+-      var visibleApps = (cat.apps || []).filter(function (a) {
+-        if (a.hidden) return false;
+-        var id = String(a.id || '').toLowerCase();
+-        if (id === 'com.webos.app.voice' || id === 'com.webos.app.search') return false;
+-        return true;
+-      }).map(makeAppItem).filter(function (a) {
+-        return a.brand !== 'searchapp';
+-      });
+-      mainApps = visibleApps.filter(function (a) { return !a.folder; });
+-      folderApps = visibleApps.filter(function (a) { return a.folder; });
+-      allApps = mainApps.concat(folderApps);
+-      allInputs = (cat.inputs || []).filter(function (d) {
+-        if (d.hidden) return false;
+-        var id = String(d.id || '').toLowerCase();
+-        var title = String(d.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
+-        if (id.indexOf('allinput') !== -1 || title === 'all inputs') return false;
+-        return true;
+-      }).map(makeInputItem);
+-
+-      loaded = true;
+-      // Stage 1: On cold boot, render Top 6 Dock icons first, then background, then rest!
+-      makeView(firstLoad && tab === 0);
++      lsWriteJson(LS_CAT, { sig: sig, cat: cat });
++      applyCataloguePayload(cat, firstLoad, sig);
+       if (cb) cb();
+ 
+       if (!channelsLoaded && !channelsBootTimer) {
+@@ -7396,6 +7511,15 @@
+     return true;
+   }
+ 
++  function hydrateHaFromCache() {
++    var cached = lsReadJson(LS_HA);
++    if (!cached || !Array.isArray(cached.list) || !cached.list.length) return;
++    allHaEntities = cached.list.map(normalizeHaEntity);
++    haEntities = getOrderedHaEntities();
++    haEntitiesLoaded = true;
++  }
++
++
+   function fetchHaEntities(cb) {
+     if (haEntitiesLoading) {
+       haPendingFetch = true;
+@@ -7416,6 +7540,7 @@
+         allHaEntities = list.map(normalizeHaEntity);
+         haEntities = getOrderedHaEntities();
+         haEntitiesLoaded = true;
++        lsWriteJson(LS_HA, { list: list });
+         if (prefs.haMode === 'tiles' && tab === 0 && loaded && !arrangeMode) {
+           if (!syncHomeHaTilesInPlace()) {
+             makeView(false);
+@@ -11032,6 +11157,59 @@
+     }
+   }
+ 
++  function hydratePrefsFromLocalCache() {
++    var cached = lsReadJson(LS_PREFS);
++    if (!cached || typeof cached !== 'object') return false;
++    var p = cached.prefs;
++    if (p && typeof p === 'object') {
++      if (THEMES.some(function (t) { return t.id === p.theme; })) prefs.theme = p.theme;
++      if (typeof p.wallpaper === 'number' && p.wallpaper >= 0 && p.wallpaper < WALLPAPERS.length) prefs.wallpaper = p.wallpaper;
++      if (TILE_STYLES.some(function (ts) { return ts.id === p.iconStyle; })) prefs.iconStyle = p.iconStyle;
++      if (p.dockGlassLevel === 'ultra' || p.dockGlassLevel === 'high' || p.dockGlassLevel === 'lite' || p.dockGlassLevel === 'off') {
++        prefs.dockGlassLevel = p.dockGlassLevel;
++        prefs.dockGlassFx = (p.dockGlassLevel !== 'off');
++      }
++      if (p.animSpeed === 'normal' || p.animSpeed === 'fast' || p.animSpeed === 'instant') prefs.animSpeed = p.animSpeed;
++      if (p.clockMode === '24h' || p.clockMode === '12h' || p.clockMode === 'off') { prefs.clockMode = p.clockMode; prefs.clock24 = (p.clockMode === '24h'); }
++      if (typeof p.showDate === 'boolean') prefs.showDate = p.showDate;
++      if (typeof p.showWeather === 'boolean') prefs.showWeather = p.showWeather;
++      if (p.weatherSource === 'glasshouse' || p.weatherSource === 'open-meteo') prefs.weatherSource = p.weatherSource;
++      if (typeof p.weatherCity === 'string') prefs.weatherCity = p.weatherCity;
++      if (p.weatherUnit === 'auto' || p.weatherUnit === 'c' || p.weatherUnit === 'f') prefs.weatherUnit = p.weatherUnit;
++      if (typeof p.hideAppNames === 'boolean') prefs.hideAppNames = p.hideAppNames;
++      if (typeof p.hideUnusedInputs === 'boolean') prefs.hideUnusedInputs = p.hideUnusedInputs;
++      if (typeof p.showTips === 'boolean') prefs.showTips = p.showTips;
++      if (typeof p.sounds === 'boolean') prefs.sounds = p.sounds;
++      if (typeof p.pixelShift === 'boolean') prefs.pixelShift = p.pixelShift;
++      if (typeof p.customWallpaperUrl === 'string') prefs.customWallpaperUrl = sanitizeWallpaperUrl(p.customWallpaperUrl);
++      if (p.haMode === 'left' || p.haMode === 'right' || p.haMode === 'tiles' || p.haMode === 'dock' || p.haMode === 'off') prefs.haMode = p.haMode;
++      if (typeof p.wallRotateMin === 'number' && WALL_ROTATE_INTERVALS.indexOf(p.wallRotateMin) !== -1) prefs.wallRotateMin = p.wallRotateMin;
++      if (typeof p.startupTab === 'number' && (p.startupTab === 0 || p.startupTab === 1 || p.startupTab === 2)) prefs.startupTab = p.startupTab;
++      if (p.metricsMode === 'off' || p.metricsMode === 'bars' || p.metricsMode === 'compact') { prefs.metricsMode = p.metricsMode; prefs.showMetrics = (p.metricsMode !== 'off'); }
++      if (p.metricsPos === 'left' || p.metricsPos === 'right') prefs.metricsPos = p.metricsPos;
++      if (typeof p.tileOpacity === 'number') prefs.tileOpacity = p.tileOpacity;
++      if (typeof p.tileGloss === 'number') prefs.tileGloss = p.tileGloss;
++      if (typeof p.dockOpacity === 'number') prefs.dockOpacity = p.dockOpacity;
++      if (typeof p.tileRadius === 'number') prefs.tileRadius = p.tileRadius;
++      if (p.nightMode && typeof p.nightMode === 'object') prefs.nightMode = extend({}, prefs.nightMode, p.nightMode);
++      if (Array.isArray(p.appOrder)) prefs.appOrder = p.appOrder.slice();
++      if (Array.isArray(p.hiddenAppIds)) prefs.hiddenAppIds = p.hiddenAppIds.slice();
++      if (Array.isArray(p.homeHiddenAppIds)) prefs.homeHiddenAppIds = p.homeHiddenAppIds.slice();
++      if (Array.isArray(p.hiddenHaIds)) prefs.hiddenHaIds = p.hiddenHaIds.slice();
++      if (Array.isArray(p.inputOrder)) prefs.inputOrder = p.inputOrder.slice();
++      if (Array.isArray(p.haOrder)) prefs.haOrder = p.haOrder.slice();
++      if (Array.isArray(p.ccOrder)) prefs.ccOrder = p.ccOrder.slice();
++      if (p.haColors && typeof p.haColors === 'object') prefs.haColors = extend({}, p.haColors);
++      if (p.groupChoice && typeof p.groupChoice === 'object') prefs.groupChoice = extend({}, p.groupChoice);
++      if (p.groupAppearance && typeof p.groupAppearance === 'object') prefs.groupAppearance = extend({}, p.groupAppearance);
++      if (Array.isArray(p.customGroups)) prefs.customGroups = p.customGroups.slice();
++      if (p.inputColors && typeof p.inputColors === 'object') prefs.inputColors = extend({}, p.inputColors);
++      if (Array.isArray(p.favoriteChannels)) prefs.favoriteChannels = p.favoriteChannels.slice();
++    }
++    if (Array.isArray(cached.recentIds)) recentIds = cached.recentIds.slice(0, 8);
++    return true;
++  }
++
+   function startTimers() {
+     clearInterval(clockTimer);
+     clearInterval(weatherTimer);
+@@ -11198,6 +11376,7 @@
+         if (err || !all) return;
+         var res = applyDashboardSettingsFromAll(all, true);
+         if (res.anyChanged) {
++          saveLocalPrefsCache();
+           Glasshouse.storage.set(PREFS_KEY, prefs);
+           syncDashboardSettingsToStorage(false);
+           applyTileVisuals();
+@@ -11377,13 +11556,22 @@
+   } catch (e) {}
+ 
+   covered = !!(Glasshouse.isCovered() || document.hidden);
+-  // Defer background until Stage 2 (after Dock Icons paint!)
++  hydratePrefsFromLocalCache();
++  hydrateHaFromCache();
++  hydrateChannelsFromCache();
+   applyTileVisuals();
+   applyScenicStyles();
+   applyHaMode();
+   applyThemeAndWall(true);
++  hydrateWeatherFromCache();
+   if (!covered) startTimers();
+-  loadCatalogue(null, false);
++  var cachedCat = lsReadJson(LS_CAT);
++  if (cachedCat && cachedCat.cat && Array.isArray(cachedCat.cat.apps)) {
++    applyCataloguePayload(cachedCat.cat, true, cachedCat.sig);
++    loadCatalogue(null, true);
++  } else {
++    loadCatalogue(null, false);
++  }
+   loadStorage(function () {
+     applyHaMode();
+     syncMetricsWidget();
