@@ -5,12 +5,12 @@
 Improves the existing **Custom Direct Image** (`customurl`, wallpaper index `18`) option so it works reliably with dynamic local endpoints (such as Home Assistant `/local/tv-wallpaper.jpg` or Glasshouse `/api/home/wallpaper?slot=morning`):
 1. Accepts relative same-origin paths starting with `/` in `sanitizeWallpaperUrl()` (in addition to `http://` / `https://`).
 2. Appends `?h=<hour>` (or `&h=<hour>`) via `dynamicWallUrl()` and refreshes on hour rollover in `updateClock()` — needed because servers like Home Assistant `/local/` send long `Cache-Control: max-age=2678400` headers.
-3. Layers bundled `assets/wallpapers/1080p/fjord.jpg` behind the dynamic URL so the TV never displays a blank background if the host is temporarily unreachable.
-4. Adds an `img.onerror` fallback in `applyFrostUrl()` so missing CORS headers on local image servers fall back cleanly to baking frost/dock refraction from `assets/wallpapers/thumbs/fjord.jpg` when no frost is cached yet.
+3. Uses a single image URL in CSS (no double 1080p decode) and probes via `new Image()` without `crossOrigin`; swaps to bundled `assets/wallpapers/1080p/fjord.jpg` only on load error so the TV never shows a blank background if the host is temporarily unreachable.
+4. Adds a cached `img.onerror` fallback in `applyFrostUrl()` so missing CORS headers on local image servers fall back to existing or `assets/wallpapers/thumbs/fjord.jpg` frost and cache the result under `url` instead of retrying on every boot/uncover.
 5. Updates `customWallpaperUrl` help text in `launcher.json` with a generic example (`http://homeassistant.local:8123/local/tv-wallpaper.jpg`).
 
 ## Diff Stat
-- `app.js`, `launcher.json` — 2 files changed, 60 insertions(+), 8 deletions(-)
+- `app.js`, `launcher.json` — 2 files changed (minimal ES5 patch)
 
 ## How to Apply Against `v1.0.2` Release ZIP
 ```bash

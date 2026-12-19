@@ -1,8 +1,8 @@
 diff --git a/app.js b/app.js
-index 45a2fdc..431165b 100644
+index 45a2fdc..e132ec3 100644
 --- a/app.js
 +++ b/app.js
-@@ -762,7 +762,29 @@
+@@ -762,7 +762,46 @@
    function sanitizeWallpaperUrl(u) {
      if (typeof u !== 'string') return '';
      var s = u.trim().slice(0, 500);
@@ -11,6 +11,8 @@ index 45a2fdc..431165b 100644
 +  }
 +
 +  var lastDynamicWallHour = -1;
++  var wallOkCache = Object.create(null);
++  var wallFailCache = Object.create(null);
 +
 +  function dynamicWallUrl(baseUrl) {
 +    if (!baseUrl) return '';
@@ -26,14 +28,29 @@ index 45a2fdc..431165b 100644
 +
 +  function buildWallpaperBgValue(wallUrl) {
 +    if (!wallUrl) return 'none';
-+    if (isCurrentWallDynamic()) {
-+      return 'url("' + wallUrl + '"), url("assets/wallpapers/1080p/fjord.jpg")';
++    if (isCurrentWallDynamic() && wallFailCache[wallUrl]) {
++      return 'url("assets/wallpapers/1080p/fjord.jpg")';
 +    }
 +    return 'url("' + wallUrl + '")';
++  }
++
++  function probeDynamicWall(wallUrl) {
++    if (!wallUrl || wallOkCache[wallUrl] || wallFailCache[wallUrl] || window.__GLASSHOUSE_PREVIEW__) return;
++    var p = new Image();
++    p.onload = function () {
++      wallOkCache[wallUrl] = true;
++    };
++    p.onerror = function () {
++      wallFailCache[wallUrl] = true;
++      if (!covered && currentWallpaperUrl() === wallUrl && $('wallpaper')) {
++        $('wallpaper').style.backgroundImage = 'url("assets/wallpapers/1080p/fjord.jpg")';
++      }
++    };
++    p.src = wallUrl;
    }
  
    function currentWallpaperUrl() {
-@@ -772,14 +794,22 @@
+@@ -772,14 +811,22 @@
      var idx = (scenicModeActive && scenicActiveWallpaper !== null) ? scenicActiveWallpaper : prefs.wallpaper;
      var wp = WALLPAPERS[idx] || WALLPAPERS[0];
      if (!wp) return '';
@@ -58,30 +75,82 @@ index 45a2fdc..431165b 100644
    }
  
    function isNightActive() {
-@@ -1145,6 +1175,22 @@
+@@ -1109,6 +1156,18 @@
+     }
+   }
+ 
++  function cacheFrostEntry(key, dataUrl, dockUrl) {
++    if (!key || !dataUrl) return;
++    var fk = Object.keys(frostCache);
++    if (fk.length >= 2 && !frostCache[key]) delete frostCache[fk[0]];
++    frostCache[key] = dataUrl;
++    if (dockUrl) {
++      var dk = Object.keys(dockGlassCache);
++      if (dk.length >= 2 && !dockGlassCache[key]) delete dockGlassCache[dk[0]];
++      dockGlassCache[key] = dockUrl;
++    }
++  }
++
+   function applyFrostUrl(url) {
+     activeFrostUrl = url || '';
+     if (!url || effectiveTheme() === 'oled') {
+@@ -1131,20 +1190,47 @@
+         var dataUrl = bakeFrostFromImage(img);
+         var dockUrl = (lvl === 'ultra' || lvl === 'high') ? bakeDockRefractionFromImage(img) : '';
+         if (dataUrl) {
+-          var fk = Object.keys(frostCache);
+-          if (fk.length >= 2) delete frostCache[fk[0]];
+-          frostCache[url] = dataUrl;
+-          if (dockUrl) {
+-            var dk = Object.keys(dockGlassCache);
+-            if (dk.length >= 2) delete dockGlassCache[dk[0]];
+-            dockGlassCache[url] = dockUrl;
+-          }
++          cacheFrostEntry(url, dataUrl, dockUrl);
+           if (activeFrostUrl === url && !covered) {
+             setFrostCss(dataUrl);
+             setDockGlassCss(dockUrl || '');
            }
          }
        };
 +      img.onerror = function () {
-+        if (activeFrostUrl !== url || covered || lastFrostDataUrl) return;
++        if (activeFrostUrl !== url || covered) return;
++        var curLvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
++        var wantDock = (curLvl === 'ultra' || curLvl === 'high');
++        if (lastFrostDataUrl && (!wantDock || lastDockGlassUrl)) {
++          cacheFrostEntry(url, lastFrostDataUrl, wantDock ? lastDockGlassUrl : '');
++          return;
++        }
++        var fbUrl = 'assets/wallpapers/thumbs/fjord.jpg';
++        var fbFrost = frostCache[fbUrl] || '';
++        var fbDock = wantDock ? (dockGlassCache[fbUrl] || '') : '';
++        if (fbFrost && (!wantDock || fbDock)) {
++          cacheFrostEntry(url, fbFrost, wantDock ? fbDock : '');
++          setFrostCss(fbFrost);
++          setDockGlassCss(wantDock ? fbDock : '');
++          return;
++        }
 +        var fb = new Image();
 +        fb.onload = function () {
-+          if (activeFrostUrl !== url || covered || lastFrostDataUrl) return;
-+          var curLvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
-+          var wantDock = (curLvl === 'ultra' || curLvl === 'high');
-+          var dataUrl = bakeFrostFromImage(fb);
-+          var dockUrl = wantDock ? bakeDockRefractionFromImage(fb) : '';
++          var l = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
++          var wd = (l === 'ultra' || l === 'high');
++          var dataUrl = fbFrost || bakeFrostFromImage(fb);
++          var dockUrl = wd ? (fbDock || bakeDockRefractionFromImage(fb)) : '';
 +          if (dataUrl) {
-+            setFrostCss(dataUrl);
-+            setDockGlassCss(dockUrl || '');
++            cacheFrostEntry(fbUrl, dataUrl, dockUrl);
++            cacheFrostEntry(url, dataUrl, dockUrl);
++            if (activeFrostUrl === url && !covered) {
++              setFrostCss(dataUrl);
++              setDockGlassCss(dockUrl || '');
++            }
 +          }
 +        };
-+        fb.src = 'assets/wallpapers/thumbs/fjord.jpg';
++        fb.src = fbUrl;
 +      };
        img.src = url;
      }, 30);
    }
-@@ -1308,7 +1354,7 @@
+@@ -1308,7 +1394,7 @@
      if (!wp || eff === 'oled') return;
      var url = currentWallpaperUrl();
      if (!url) return;
@@ -90,7 +159,7 @@ index 45a2fdc..431165b 100644
      if (!wp.style.backgroundImage || wp.style.backgroundImage === 'none') {
        wp.style.backgroundImage = expected;
      }
-@@ -1393,7 +1439,10 @@
+@@ -1393,10 +1479,16 @@
      // Never transition #wallpaper opacity directly (PowerVR crash fix); #oledCurtain handles 1.5s fade!
      if (!deferWall && !themeOnly) {
        var wallUrl = currentWallpaperUrl();
@@ -102,7 +171,13 @@ index 45a2fdc..431165b 100644
        if ($('wallpaper').style.backgroundImage !== targetBg) {
          $('wallpaper').style.backgroundImage = targetBg;
        }
-@@ -1970,6 +2019,8 @@
++      if (isCurrentWallDynamic()) {
++        probeDynamicWall(wallUrl);
++      }
+       applyFrostUrl(currentFrostSourceUrl());
+     } else if (themeOnly) {
+       setFrostCss(lastFrostDataUrl);
+@@ -1970,6 +2062,8 @@
      if (clkSig !== lastClockSig) { lastClockSig = clkSig; statusPillFlip(); }
      if (isNightActive() !== nightActiveCached) {
        applyThemeAndWall(false);
@@ -111,7 +186,7 @@ index 45a2fdc..431165b 100644
      }
    }
  
-@@ -8112,7 +8163,8 @@
+@@ -8112,7 +8206,8 @@
        card.setAttribute('data-wall-orig', String(origIdx));
        card.setAttribute('aria-label', w.name);
  
@@ -121,7 +196,7 @@ index 45a2fdc..431165b 100644
        if (thumbSrc) {
          var img = document.createElement('img');
          img.className = 'wall-thumb';
-@@ -8142,7 +8194,7 @@
+@@ -8142,7 +8237,7 @@
        title.textContent = w.name;
        var kind = document.createElement('span');
        kind.className = 'wall-kind';
