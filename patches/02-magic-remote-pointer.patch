@@ -1,0 +1,12 @@
+diff --git a/app.js b/app.js
+index 45a2fdc..5c4bcce 100644
+--- a/app.js
++++ b/app.js
+@@ -10076,7 +10076,6 @@
+   }
+ 
+   document.addEventListener('mousemove', function (e) {
+-    if (!window.__GLASSHOUSE_PREVIEW__) return;
+     if (pointerX !== null && Math.abs(e.clientX - pointerX) + Math.abs(e.clientY - pointerY) > 3) {
+       pointerArmed = true;
+     }
