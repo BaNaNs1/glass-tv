@@ -117,3 +117,7 @@ Glass TV automatically displays the Home Assistant entities configured in **Glas
 - **Development**: AI agents were used during the development of this project.
 - **Credits**: Built for [Glasshouse](https://github.com/rorygallagher2024/glasshouse). Bundled wallpapers and third-party app logos/trademarks belong to their respective owners.
 - **License**: [MIT License](LICENSE)
+
+## Older-webOS compatibility patch
+
+A [release-source patch and reproduction notes](patches/README.md) address startup stopping before apps load on webOS 3.7 and an orphaned pointer-click handler. Device validation and its limits are recorded alongside the patch.
