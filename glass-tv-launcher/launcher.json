@@ -33,7 +33,7 @@
       "key": "customWallpaperUrl",
       "type": "text",
       "label": "Custom Background URL",
-      "help": "Paste a direct image link (https://...) to use for the Custom Direct Image wallpaper.",
+      "help": "Direct image link (https://..., http://..., or same-origin /path) for Custom Direct Image (e.g. Home Assistant http://homeassistant.local:8123/local/tv-wallpaper.jpg). Refreshes hourly with an offline fallback.",
       "placeholder": "https://example.com/wallpaper.jpg",
       "maxLength": 500,
       "default": ""
