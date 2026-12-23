@@ -413,6 +413,7 @@
     weatherUnit: 'auto',
     showDate: true,
     customWallpaperUrl: '',
+    livePreview: true,
     customUploadSig: '',
     jellyfinUrl: '',
     jellyfinApiKey: '',
@@ -691,6 +692,7 @@
   var lastCatSig = '';
   var channelsLoaded = false;
   var channelsLoading = false;
+  var pv = { webos: '', dwell: null, start: null, retry: null, gen: 0, key: '' };
   var bgBootTimer = null;
   var restGridTimer = null;
   var uncoverRefreshTimer = null;
@@ -1156,12 +1158,12 @@
     'theme', 'iconStyle', 'dockGlassLevel', 'wallpaper', 'customWallpaperUrl', 'wallRotateMin',
     'haMode', 'metricsMode', 'metricsPos', 'startupTab', 'clockMode',
     'showDate', 'showWeather', 'weatherSource', 'weatherCity', 'weatherUnit',
-    'hideAppNames', 'hideUnusedInputs', 'sounds', 'showTips', 'nativeKeyboard',
+    'hideAppNames', 'hideUnusedInputs', 'livePreview', 'sounds', 'showTips', 'nativeKeyboard',
     'animSpeed', 'scenicModeSec', 'idleDimMin', 'pixelShift',
     'jellyfinUrl', 'jellyfinApiKey', 'jellyfinKeepShelf', 'jfEnabled'
   ];
   var DASH_NUM_KEYS = { wallpaper: true, wallRotateMin: true, startupTab: true, scenicModeSec: true, idleDimMin: true };
-  var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
+  var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, livePreview: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
   var lastSyncedDash = Object.create(null);
 
   function dashValueForPref(k) {
@@ -1262,6 +1264,10 @@
           else if (k === 'showWeather') { out.clockChanged = true; out.weatherChanged = true; }
           else if (k === 'hideAppNames' || k === 'showTips') out.visualChanged = true;
           else if (k === 'hideUnusedInputs') out.dockChanged = true;
+          else if (k === 'livePreview') {
+            if (!raw) stopPreview();
+            else if (loaded) followPreview();
+          }
         }
       }
       lastSyncedDash[k] = dashValueForPref(k);
@@ -1415,6 +1421,7 @@
     var cls = [
       isPlain ? 'plain' : '',
       tab === 1 ? 'library' : (tab === 2 ? 'inputs' : ''),
+      isLower ? 'lower' : '',
       hasSubDock ? 'ha-subdock' : '',
       jfShelfActive ? 'jf-shelf' : '',
       (jfShelfActive && !prefs.jfShowDesc) ? 'jf-hide-desc' : '',
@@ -1652,6 +1659,7 @@
           if (hasV3 && typeof p.weatherCity === 'string') prefs.weatherCity = p.weatherCity;
           if (hasV3 && (p.weatherUnit === 'auto' || p.weatherUnit === 'c' || p.weatherUnit === 'f')) prefs.weatherUnit = p.weatherUnit;
           if (hasV3 && typeof p.customWallpaperUrl === 'string') prefs.customWallpaperUrl = sanitizeWallpaperUrl(p.customWallpaperUrl);
+          if (hasV3 && typeof p.livePreview === 'boolean') prefs.livePreview = p.livePreview;
           if (hasV3 && typeof p.customUploadSig === 'string') prefs.customUploadSig = p.customUploadSig;
           if (hasV3 && typeof p.jellyfinUrl === 'string') prefs.jellyfinUrl = sanitizeJellyfinUrl(p.jellyfinUrl);
           if (hasV3 && typeof p.jellyfinApiKey === 'string') prefs.jellyfinApiKey = sanitizeJellyfinApiKey(p.jellyfinApiKey);
@@ -2254,6 +2262,7 @@
 
       $('fault').className = 'glass-surface';
       if (cat && cat.wheelDirection) wheelDirection = cat.wheelDirection;
+      if (cat && cat.supported && cat.supported.webos) pv.webos = String(cat.supported.webos);
       var sig = computeCatalogueSig(cat);
       var firstLoad = !loaded;
       if (silent && loaded && sig === lastCatSig) {
@@ -2774,6 +2783,160 @@
     lastLensNav = nav;
   }
 
+  function useOldBroadcast() {
+    if (pv.webos) return parseInt(pv.webos, 10) <= 4;
+    var ua = (typeof navigator !== 'undefined' && navigator && navigator.userAgent) ? String(navigator.userAgent) : '';
+    return /Chrome\/(3[0-9]|4[0-9]|5[0-9]|6[0-8])\./.test(ua);
+  }
+  function anyModalOrOverlayOpen() {
+    return !!(panelMode || searchOpen || haDrawerOpen || wallModalOpen || nightModalOpen || scenicModalOpen ||
+      colorModalOpen || variantModalOpen || inputColorModalOpen || haModeModalOpen || metricsModalOpen ||
+      widgetsModalOpen || mediaModalOpen || topShelfModalOpen || topShelfUsersModalOpen ||
+      advModalOpen || tileVisualsModalOpen || mergeModalOpen || unmergeModalOpen || hideAppsModalOpen ||
+      hideHaModalOpen || svgModalOpen || themeModalOpen || statusBarModalOpen || arrangeMode ||
+      haArrangeMode || haSubArrangeMode || scenicModeActive || frameModeActive || sleepDimActive);
+  }
+  function makeVideoTarget(kind, key, mime, src, badge, title, fallbackMime, fallbackSrc, unused) {
+    return { mode: 'video', kind: kind, key: key, mime: mime, fallbackMime: fallbackMime || '', src: src, fallbackSrc: fallbackSrc || '', badge: badge, title: title, unused: !!unused };
+  }
+  function getPreviewTarget() {
+    if (prefs.livePreview === false || !loaded || covered || document.hidden || zone !== 'grid' || anyModalOrOverlayOpen()) return null;
+    if (tab !== 0 && tab !== 2) return null;
+    var it = view[index];
+    if (!it) return null;
+    var bcMime = useOldBroadcast() ? 'service/webos-broadcast' : 'service/webos-broadcast-preview';
+    if (it.kind === 'input' && it.tuner) {
+      var fbSrc = (allChannels.length && allChannels[0] && allChannels[0].id) ? ('tv://' + allChannels[0].id) : '';
+      return makeVideoTarget('tuner', 'tuner:' + it.id, bcMime, 'tv://', 'LIVE TV', it.title, 'service/webos-broadcast', fbSrc, false);
+    }
+    if (it.kind === 'input') {
+      var labelStr = String(it.id || '') + ' ' + String(it.title || '');
+      var cm = labelStr.match(/comp(?:onent)?[\s_-]*([1-9])?/i);
+      if (cm) { var compN = cm[1] || '1'; return makeVideoTarget('ext', 'ext:comp:' + compN, 'service/webos-external', 'ext://comp:' + compN, 'COMPONENT', it.title, '', '', it.unused); }
+      var am = labelStr.match(/(?:^|[^a-z])(av|composite)[\s_-]*([1-9])?/i);
+      if (am) { var avN = am[2] || '1'; return makeVideoTarget('ext', 'ext:av:' + avN, 'service/webos-external', 'ext://av:' + avN, 'AV', it.title, '', '', it.unused); }
+      var hm = labelStr.match(/hdmi[\s_-]*([1-9])/i);
+      var port = (it.port > 0 && !isWirelessOrMiscInput(it)) ? it.port : (hm ? parseInt(hm[1], 10) : 0);
+      if (port > 0) return makeVideoTarget('hdmi', 'hdmi:' + port, 'service/webos-external', 'ext://hdmi:' + port, 'HDMI ' + port, it.title, '', '', it.unused);
+      return { mode: 'card', kind: 'input-card', key: 'incard:' + it.id, badge: it.brand === 'airplay' ? 'AIRPLAY' : (it.brand === 'screenshare' ? 'SCREEN SHARE' : 'INPUT'), title: it.title, sub: it.desc || (it.unused ? 'Ready when connected' : 'Press OK to open'), logo: it.icon || '', brand: it.brand || 'hdmi' };
+    }
+    if (it.kind === 'channel' && it.id) {
+      return makeVideoTarget('channel', 'ch:' + it.id, bcMime, 'tv://' + it.id, it.radio ? 'RADIO' : (it.channelNumber ? 'CH ' + it.channelNumber : 'TV'), it.title, 'service/webos-broadcast', '', false);
+    }
+    return null;
+  }
+  function releasePreviewVideo() {
+    var v = $('pvVideo');
+    if (!v) return;
+    v.onplaying = null; v.oncanplay = null; v.onloadeddata = null; v.onerror = null;
+    v.onwaiting = null; v.onstalled = null; v.ontimeupdate = null; v.onloadedmetadata = null;
+    v.onended = null; v.onseeked = null;
+    try { v.pause(); } catch (e) {}
+    while (v.firstChild) v.removeChild(v.firstChild);
+    if (v.getAttribute('src') !== null) v.removeAttribute('src');
+    try { v.load(); } catch (e) {}
+  }
+  function stopPreview() {
+    pv.gen++;
+    clearTimeout(pv.dwell); clearTimeout(pv.start); clearTimeout(pv.retry);
+    pv.dwell = pv.start = pv.retry = null;
+    pv.key = '';
+    releasePreviewVideo();
+    var box = $('inputPreview');
+    if (box) { box.className = ''; box.setAttribute('aria-hidden', 'true'); }
+  }
+  function showCardPreview(target, gen) {
+    if (gen !== pv.gen || covered || document.hidden) return;
+    releasePreviewVideo();
+    var box = $('inputPreview');
+    if (!box) return;
+    text($('pvBadge'), target.badge || '');
+    text($('pvTitle'), target.title || '');
+    text($('pvCardSub'), target.sub || '');
+    var logoBox = $('pvCardLogo'), fbBrand = target.brand || 'tv';
+    function renderFallbackLogo() {
+      logoBox.innerHTML = '';
+      var fb = GlassLogos.buildBrandSvg(fbBrand, 'logo-sm') || GlassLogos.buildBrandSvg('tv', 'logo-sm');
+      if (fb) logoBox.appendChild(fb);
+    }
+    if (logoBox) {
+      if (target.logo) {
+        logoBox.innerHTML = '';
+        var img = document.createElement('img');
+        img.alt = '';
+        img.src = target.logo;
+        img.onerror = renderFallbackLogo;
+        logoBox.appendChild(img);
+      } else {
+        renderFallbackLogo();
+      }
+    }
+    box.className = 'on card-mode pv-input';
+    box.setAttribute('aria-hidden', 'false');
+  }
+  function startVideoPreview(target, gen, retried, mimeOverride, srcOverride) {
+    if (gen !== pv.gen || covered || document.hidden) return;
+    if (window.Glasshouse && Glasshouse._isMock) {
+      showCardPreview({ mode: 'card', kind: target.kind, key: target.key, badge: target.badge, title: 'Live Preview (' + target.badge + ')', sub: 'Hardware preview runs on webOS TV', logo: '', brand: target.kind === 'tuner' || target.kind === 'channel' ? 'tv' : 'hdmi' }, gen);
+      return;
+    }
+    var box = $('inputPreview'), v = $('pvVideo');
+    if (!box || !v) return;
+    releasePreviewVideo();
+    text($('pvBadge'), target.badge || '');
+    text($('pvTitle'), target.title || '');
+    text($('pvNote'), target.unused ? 'No signal' : 'No picture');
+    box.className = 'on';
+    box.setAttribute('aria-hidden', 'false');
+    v.muted = v.defaultMuted = true;
+    try { v.volume = 0; } catch (e) {}
+    var mime = mimeOverride || target.mime, src = srcOverride || target.src;
+    var s = document.createElement('source');
+    s.setAttribute('type', mime);
+    s.setAttribute('src', src);
+    v.appendChild(s);
+    clearTimeout(pv.start);
+    pv.start = setTimeout(function () {
+      if (gen !== pv.gen) return;
+      text($('pvNote'), target.unused ? 'No signal' : 'No picture');
+      box.classList.add('blank');
+    }, 8000);
+    v.onplaying = v.oncanplay = v.onloadeddata = function () {
+      if (gen !== pv.gen) return;
+      clearTimeout(pv.start);
+      box.classList.remove('blank');
+      box.classList.add('pv-live');
+    };
+    v.onerror = function () {
+      if (gen !== pv.gen) return;
+      clearTimeout(pv.start);
+      releasePreviewVideo();
+      if (!retried) {
+        var nextMime = (target.fallbackMime && mime !== target.fallbackMime) ? target.fallbackMime : mime;
+        var nextSrc = (target.fallbackSrc && src !== target.fallbackSrc) ? target.fallbackSrc : src;
+        pv.retry = setTimeout(function () { pv.retry = null; startVideoPreview(target, gen, true, nextMime, nextSrc); }, 300);
+      } else {
+        text($('pvNote'), target.unused ? 'No signal' : 'No picture');
+        box.classList.add('blank');
+      }
+    };
+    try { v.load(); } catch (e) {}
+    try { var pr = v.play(); if (pr && pr.then) pr.then(null, function () {}); } catch (e) {}
+  }
+  function followPreview() {
+    var target = getPreviewTarget();
+    if (!target) { if (pv.key || pv.dwell || pv.start || pv.retry) stopPreview(); return; }
+    if (target.key === pv.key) return;
+    stopPreview();
+    pv.key = target.key;
+    var gen = ++pv.gen;
+    if (target.mode === 'card') {
+      pv.dwell = setTimeout(function () { pv.dwell = null; showCardPreview(target, gen); }, 140);
+    } else {
+      pv.dwell = setTimeout(function () { pv.dwell = null; startVideoPreview(target, gen, false, '', ''); }, 450);
+    }
+  }
+
   function updateFocus(immediateHero) {
     var vis = getVisibleTabs();
 
@@ -2881,6 +3044,7 @@
     }
 
     pointerArmed = false;
+    followPreview();
   }
 
   // ------------------------------------------------------------------
@@ -3563,6 +3727,7 @@
   var ccOriginOrder = [];
 
   function openPanel(mode) {
+    stopPreview();
     panelMode = mode;
     panelIndex = 0;
     ccArrangeMode = false;
@@ -4050,6 +4215,7 @@
   }
 
   function openSearch() {
+    stopPreview();
     searchOpen = true;
     searchText = '';
     var nat = !!prefs.nativeKeyboard;
@@ -6575,6 +6741,7 @@
       { cat: 'Interface & UI', id: 'nativeKb',    icon: 'tiles', title: 'Native LG Keyboard', desc: 'Use TV system keyboard', toggle: !!prefs.nativeKeyboard },
       { cat: 'Interface & UI', id: 'hideAppNames', icon: 'tiles', title: 'Hide App Names', desc: 'Hide app labels (keeps inputs)', toggle: !!prefs.hideAppNames },
       { cat: 'Interface & UI', id: 'startupTab',  icon: 'home', title: 'Startup Tab', desc: 'Default tab on wake', pill: tabLbl },
+      { cat: 'Interface & UI', id: 'livePreview', icon: 'hdmi', title: 'Live Input Preview', desc: 'Preview HDMI & Live TV when focused', toggle: prefs.livePreview !== false },
       { cat: 'Interface & UI', id: 'hideInputs',  icon: 'hdmi', title: 'Hide Unplugged Inputs', desc: 'Hide inactive HDMI ports', toggle: prefs.hideUnusedInputs !== false },
       { cat: 'Interface & UI', id: 'manageSvgs',  icon: 'tiles', title: 'Manage SVG Icons', desc: 'Custom vector tile icons', pill: genCount ? (genCount + ' Custom') : 'Manage \u203A' },
       { cat: 'System & Maintenance', id: 'refreshCat',  icon: 'wall', title: 'Refresh TV Catalogue', desc: 'Rescan apps, inputs & lights', pill: 'Refresh' },
@@ -6768,6 +6935,13 @@
       makeView(false);
       renderAdvModal();
       toast('Hide Unplugged Inputs: ' + (prefs.hideUnusedInputs ? 'On' : 'Off'));
+    } else if (it.id === 'livePreview') {
+      prefs.livePreview = prefs.livePreview === false;
+      savePrefs();
+      if (!prefs.livePreview) stopPreview();
+      else followPreview();
+      renderAdvModal();
+      toast('Live Input Preview: ' + (prefs.livePreview ? 'On' : 'Off'));
     } else if (it.id === 'refreshCat') {
       channelsLoaded = false;
       loadCatalogue(null, true);
@@ -6821,7 +6995,7 @@
         showMetrics: false, metricsMode: 'off', metricsPos: 'left', debugMode: false, nativeKeyboard: false,
         iconStyle: 'branded', clock24: true, clockMode: '24h', showWeather: true,
         showDate: true, sounds: false, showTips: false, hideAppNames: false, dockGlassFx: true, dockGlassLevel: 'high', animSpeed: 'normal',
-        startupTab: 0, hideUnusedInputs: false, pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
+        startupTab: 0, hideUnusedInputs: false, livePreview: true, pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
         scenicHeaderOpacity: 20, scenicHideHeader: 'none', scenicHideDate: false, scenicHideClock: false, scenicHideWeather: false,
         scenicDockOpacity: 20, scenicAnimSpeed: 'slow', scenicWallRotateMin: 0,
         haMode: 'left', tileOpacity: 100, tileGloss: 55, dockOpacity: 22, tileRadius: 24,
@@ -11101,6 +11275,7 @@
     clearTimeout(frostTimer);
     if (advScrollAnim) { cancelAnimationFrame(advScrollAnim); advScrollAnim = null; }
     stopMetricsPoll();
+    stopPreview();
     showToken++;
   }
 
@@ -11344,6 +11519,7 @@
       tileOpacity: prefs.tileOpacity,
       tileGloss: prefs.tileGloss,
       wallRotateMin: prefs.wallRotateMin,
+      livePreview: prefs.livePreview !== false,
       haDrawerOpen: haDrawerOpen,
       haArrangeMode: haArrangeMode,
       haCount: haEntities.length,

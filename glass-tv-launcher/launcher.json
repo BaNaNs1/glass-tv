@@ -300,6 +300,13 @@
       "label": "Keep Top Shelf Recommendations Up",
       "help": "Keep the Jellyfin Top Shelf suggestion and background visible on Home even when moving to other tiles. Clears when switching away from Home.",
       "default": false
+    },
+    {
+      "key": "livePreview",
+      "type": "toggle",
+      "label": "Live Input Preview",
+      "help": "Preview HDMI inputs and Live TV channels when focused.",
+      "default": true
     }
   ]
 }
