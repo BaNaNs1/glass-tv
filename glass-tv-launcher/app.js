@@ -413,6 +413,7 @@
     weatherUnit: 'auto',
     showDate: true,
     customWallpaperUrl: '',
+    colorButtonsMode: 'all',
     customUploadSig: '',
     jellyfinUrl: '',
     jellyfinApiKey: '',
@@ -763,6 +764,13 @@
     if (typeof u !== 'string') return '';
     var s = u.trim().slice(0, 500);
     return /^https?:\/\/.+/.test(s) ? s : '';
+  }
+
+  function isColorKeyEnabled(name) {
+    var mode = prefs.colorButtonsMode || 'all';
+    if (mode === 'off') return false;
+    if (mode === 'blue_only') return name === 'blue';
+    return true;
   }
 
   function currentWallpaperUrl() {
@@ -1157,7 +1165,7 @@
     'haMode', 'metricsMode', 'metricsPos', 'startupTab', 'clockMode',
     'showDate', 'showWeather', 'weatherSource', 'weatherCity', 'weatherUnit',
     'hideAppNames', 'hideUnusedInputs', 'sounds', 'showTips', 'nativeKeyboard',
-    'animSpeed', 'scenicModeSec', 'idleDimMin', 'pixelShift',
+    'animSpeed', 'scenicModeSec', 'idleDimMin', 'pixelShift', 'colorButtonsMode',
     'jellyfinUrl', 'jellyfinApiKey', 'jellyfinKeepShelf', 'jfEnabled'
   ];
   var DASH_NUM_KEYS = { wallpaper: true, wallRotateMin: true, startupTab: true, scenicModeSec: true, idleDimMin: true };
@@ -1217,6 +1225,10 @@
             prefs.wallpaper = 0;
             out.anyChanged = true;
           }
+        }
+      } else if (k === 'colorButtonsMode') {
+        if ((raw === 'all' || raw === 'blue_only' || raw === 'off') && changed('colorButtonsMode', raw)) {
+          text($('footerHint'), isColorKeyEnabled('blue') ? 'Blue \u00B7 Control Center' : '');
         }
       } else if (k === 'wallRotateMin') {
         var wr = parseInt(raw, 10);
@@ -1652,6 +1664,7 @@
           if (hasV3 && typeof p.weatherCity === 'string') prefs.weatherCity = p.weatherCity;
           if (hasV3 && (p.weatherUnit === 'auto' || p.weatherUnit === 'c' || p.weatherUnit === 'f')) prefs.weatherUnit = p.weatherUnit;
           if (hasV3 && typeof p.customWallpaperUrl === 'string') prefs.customWallpaperUrl = sanitizeWallpaperUrl(p.customWallpaperUrl);
+          if (hasV3 && (p.colorButtonsMode === 'all' || p.colorButtonsMode === 'blue_only' || p.colorButtonsMode === 'off')) prefs.colorButtonsMode = p.colorButtonsMode;
           if (hasV3 && typeof p.customUploadSig === 'string') prefs.customUploadSig = p.customUploadSig;
           if (hasV3 && typeof p.jellyfinUrl === 'string') prefs.jellyfinUrl = sanitizeJellyfinUrl(p.jellyfinUrl);
           if (hasV3 && typeof p.jellyfinApiKey === 'string') prefs.jellyfinApiKey = sanitizeJellyfinApiKey(p.jellyfinApiKey);
@@ -2620,7 +2633,7 @@
     var forceNative = prefs.iconStyle === 'native';
 
     $('pageDots').innerHTML = '';
-    text($('footerHint'), 'Blue · Control Center');
+    text($('footerHint'), isColorKeyEnabled('blue') ? 'Blue \u00B7 Control Center' : '');
 
     if (staged && tab === 0 && view.length > 6) {
       // Stage 1 (0ms): Paint Top 6 Dock icons immediately so launcher is interactive first
@@ -6821,7 +6834,7 @@
         showMetrics: false, metricsMode: 'off', metricsPos: 'left', debugMode: false, nativeKeyboard: false,
         iconStyle: 'branded', clock24: true, clockMode: '24h', showWeather: true,
         showDate: true, sounds: false, showTips: false, hideAppNames: false, dockGlassFx: true, dockGlassLevel: 'high', animSpeed: 'normal',
-        startupTab: 0, hideUnusedInputs: false, pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
+        startupTab: 0, hideUnusedInputs: false, colorButtonsMode: 'all', pixelShift: true, idleDimMin: 0, scenicModeSec: 300,
         scenicHeaderOpacity: 20, scenicHideHeader: 'none', scenicHideDate: false, scenicHideClock: false, scenicHideWeather: false,
         scenicDockOpacity: 20, scenicAnimSpeed: 'slow', scenicWallRotateMin: 0,
         haMode: 'left', tileOpacity: 100, tileGloss: 55, dockOpacity: 22, tileRadius: 24,
@@ -9758,6 +9771,8 @@
 
     // LG Color Buttons: Red=403 (Home), Green=404 (Search), Yellow=405 (Inputs), Blue=406 (Control Center)
     if (k >= 403 && k <= 406) {
+      var colorName = k === 403 ? 'red' : (k === 404 ? 'green' : (k === 405 ? 'yellow' : 'blue'));
+      if (!(k === 403 && wallModalOpen) && !isColorKeyEnabled(colorName)) { e.preventDefault(); return; }
       if (nightModalOpen) closeNightModal();
       if (k === 403 && wallModalOpen) { e.preventDefault(); toggleWallpaperQuality(); sound('select'); return; }
       if (wallModalOpen) closeWallModal();
@@ -11344,6 +11359,7 @@
       tileOpacity: prefs.tileOpacity,
       tileGloss: prefs.tileGloss,
       wallRotateMin: prefs.wallRotateMin,
+      colorButtonsMode: prefs.colorButtonsMode,
       haDrawerOpen: haDrawerOpen,
       haArrangeMode: haArrangeMode,
       haCount: haEntities.length,

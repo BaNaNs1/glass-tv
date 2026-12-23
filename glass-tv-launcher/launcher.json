@@ -300,6 +300,18 @@
       "label": "Keep Top Shelf Recommendations Up",
       "help": "Keep the Jellyfin Top Shelf suggestion and background visible on Home even when moving to other tiles. Clears when switching away from Home.",
       "default": false
+    },
+    {
+      "key": "colorButtonsMode",
+      "type": "select",
+      "label": "Remote Color Buttons",
+      "help": "Choose which Magic Remote color buttons Glass TV handles vs reserving for other apps or automations.",
+      "options": [
+        { "value": "all", "label": "All Shortcuts (R/G/Y/B)" },
+        { "value": "blue_only", "label": "Blue Only (Control Center)" },
+        { "value": "off", "label": "Off (Unbound)" }
+      ],
+      "default": "all"
     }
   ]
 }
