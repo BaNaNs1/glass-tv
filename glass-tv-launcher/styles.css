@@ -7294,3 +7294,8 @@ body.is-covered * {
 #mediaModalGrid {
   margin-top: 18px;
 }
+
+/* IPTV badge & tile styling */
+.art.brand-iptv { background: linear-gradient(155deg, rgba(58, 38, 108, 0.94), rgba(22, 24, 52, 0.98)); }
+.port.port-iptv { background: rgba(124, 58, 237, 0.82); border-color: rgba(221, 214, 254, 0.42); color: #fff; }
+.art.brand-iptv .native-wrap img.native-icon { max-width: 72%; max-height: 62%; }

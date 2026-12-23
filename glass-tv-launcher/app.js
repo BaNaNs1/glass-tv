@@ -691,6 +691,8 @@
   var lastCatSig = '';
   var channelsLoaded = false;
   var channelsLoading = false;
+  var allIptvFavourites = [], allIptvChannels = [];
+  var iptvLoaded = false, iptvLoading = false, iptvBootTimer = null;
   var bgBootTimer = null;
   var restGridTimer = null;
   var uncoverRefreshTimer = null;
@@ -2226,6 +2228,60 @@
     });
   }
 
+  function makeIptvItem(ch, isFav) {
+    var num = ch.number ? String(ch.number) : '';
+    var rawTitle = ch.title || 'IPTV Channel';
+    return {
+      id: String(ch.id || ''),
+      title: (num ? num + ' \u00B7 ' : '') + rawTitle,
+      rawTitle: rawTitle,
+      kind: 'iptv',
+      channelNumber: num,
+      group: ch.group || '',
+      logo: ch.logo || '',
+      icon: ch.logo || '',
+      favourite: (typeof isFav === 'boolean') ? isFav : !!ch.favourite,
+      radio: !!ch.radio,
+      brand: ch.logo ? '' : 'tv',
+      cls: 'brand-iptv',
+      glow: 'rgba(139, 92, 246, 0.36)'
+    };
+  }
+
+  function getIptvSectionItems() {
+    var list = allIptvFavourites.slice();
+    if (window.Glasshouse && Glasshouse.iptv && typeof Glasshouse.iptv.guide === 'function') {
+      list.push(makeUtilityItem('iptvguide', 'IPTV Guide', 'Browse all IPTV channels & EPG.'));
+    }
+    return list;
+  }
+
+  function loadIptv(cb) {
+    if (iptvLoading) { if (cb) cb(); return; }
+    var iptvApi = (window.Glasshouse && Glasshouse.iptv) ? Glasshouse.iptv : null;
+    var hasFav = !!(iptvApi && typeof iptvApi.favourites === 'function');
+    var hasCh = !!(iptvApi && typeof iptvApi.channels === 'function');
+    if (!hasFav && !hasCh) { iptvLoaded = true; if (cb) cb(); return; }
+    iptvLoading = true;
+    var remaining = (hasFav ? 1 : 0) + (hasCh ? 1 : 0);
+    var favErr = null, favRes = null, chErr = null, chRes = null;
+    function finish() {
+      if (--remaining > 0) return;
+      iptvLoading = false;
+      iptvLoaded = true;
+      var channelsRaw = (!chErr && Array.isArray(chRes)) ? chRes : [];
+      var favRaw = (!favErr && Array.isArray(favRes)) ? favRes : channelsRaw.filter(function (c) { return !!(c && c.favourite); });
+      allIptvFavourites = favRaw.map(function (c) { return makeIptvItem(c, true); });
+      allIptvChannels = channelsRaw.length ? channelsRaw.map(makeIptvItem) : allIptvFavourites.slice();
+      tabDomCache[2] = null;
+      if (tab === 2 && loaded) makeView();
+      if (searchOpen) updateSearch();
+      if (cb) cb();
+    }
+    if (hasFav) { try { iptvApi.favourites(function (err, list) { favErr = err; favRes = list; finish(); }); } catch (e1) { favErr = e1; finish(); } }
+    if (hasCh) { try { iptvApi.channels(function (err, list) { chErr = err; chRes = list; finish(); }); } catch (e2) { chErr = e2; finish(); } }
+  }
+
   function computeCatalogueSig(cat) {
     var apps = cat.apps || [];
     var inputs = cat.inputs || [];
@@ -2291,6 +2347,12 @@
           channelsBootTimer = null;
           if (!covered && !document.hidden) loadChannels();
         }, 2000);
+      }
+      if (!iptvLoaded && !iptvBootTimer) {
+        iptvBootTimer = setTimeout(function () {
+          iptvBootTimer = null;
+          if (!covered && !document.hidden) loadIptv();
+        }, 2200);
       }
     });
   }
@@ -2516,6 +2578,7 @@
       var tvInputs = orderedIn.filter(function (d) { return d.kind === 'input' && d.port > 0 && !d.tuner && !isWirelessOrMiscInput(d) && !favMap[d.id] && !(prefs.hideUnusedInputs !== false && d.unused); });
       var favChannels = orderedIn.filter(function (d) { return !!favMap[d.id]; });
       var wireless = orderedIn.filter(function (d) { return !favMap[d.id] && (d.kind === 'utility' || d.kind === 'app' || (d.kind === 'input' && isWirelessOrMiscInput(d))); });
+      var iptvSection = getIptvSectionItems();
       var tvChannels = orderedIn.filter(function (d) { return !favMap[d.id] && ((d.kind === 'input' && !!d.tuner) || d.kind === 'channel'); });
       var flat = [];
       if (tvInputs.length) {
@@ -2525,6 +2588,10 @@
       if (favChannels.length) {
         inputSections.push({ title: 'Favorite Channels', start: flat.length, count: favChannels.length });
         for (var i = 0; i < favChannels.length; i++) flat.push(favChannels[i]);
+      }
+      if (iptvSection.length) {
+        inputSections.push({ title: 'IPTV Favourites', start: flat.length, count: iptvSection.length });
+        for (var ip1 = 0; ip1 < iptvSection.length; ip1++) flat.push(iptvSection[ip1]);
       }
       if (wireless.length) {
         inputSections.push({ title: 'Wireless & Settings', start: flat.length, count: wireless.length });
@@ -2591,6 +2658,11 @@
         port.appendChild(document.createTextNode('LIVE TV'));
       }
       art.appendChild(port);
+    } else if (item.kind === 'iptv') {
+      var iptvTag = document.createElement('span');
+      iptvTag.className = 'port port-iptv';
+      text(iptvTag, item.radio ? 'RADIO' : (item.favourite ? '\u2605 IPTV' : 'IPTV'));
+      art.appendChild(iptvTag);
     } else if (item.kind === 'channel') {
       var chTag = document.createElement('span');
       chTag.className = 'port';
@@ -3422,6 +3494,8 @@
     } else if (item.kind === 'input') {
       var portLabel = item.tuner ? 'Live TV Tuner' : ('HDMI ' + item.port);
       text(descEl, portLabel + ' · ' + (item.unused ? 'Ready when a device is connected.' : 'Press OK to switch input.'));
+    } else if (item.kind === 'iptv') {
+      text(descEl, (item.group ? item.group + ' \u00B7 ' : 'IPTV \u00B7 ') + 'Press OK to watch.');
     } else if (item.kind === 'channel') {
       text(descEl, (item.radio ? 'Radio channel' : 'Broadcast channel') + ' · Press OK to tune.');
     } else if (item.kind === 'utility') {
@@ -3485,6 +3559,7 @@
       lastGridY = 0;
     }
     if (tab === 2 && !channelsLoaded) loadChannels();
+    if (tab === 2 && !iptvLoaded) loadIptv();
     if (tabDomCache[nextTab] && nextGrid && tabDomCache[nextTab].mounted) {
       var cached = tabDomCache[nextTab];
       tabDomCache[nextTab] = null;
@@ -3546,7 +3621,20 @@
         Glasshouse.lgHome(function (err) {
           if (err) toast(err.message || 'Could not open LG Home.');
         });
+      } else if (item.id === 'iptvguide') {
+        if (window.Glasshouse && Glasshouse.iptv && typeof Glasshouse.iptv.guide === 'function') {
+          Glasshouse.iptv.guide(function (err) {
+            if (err) toast(err.message || 'Could not open IPTV Guide.');
+          });
+        }
       }
+      return;
+    }
+    if (item.kind === 'iptv') {
+      if (typeof Glasshouse.setIptv === 'function') Glasshouse.setIptv();
+      Glasshouse.open('iptv', item.id, function (err) {
+        if (err) toast(err.message || 'Could not open ' + item.title);
+      });
       return;
     }
     if (item.kind === 'app') recordRecent(item.id);
@@ -4069,6 +4157,7 @@
     setTimeout(function () {
       if (!searchOpen) return;
       if (!channelsLoaded) loadChannels();
+      if (!iptvLoaded) loadIptv();
       updateSearch();
     }, 40);
     if (nat) setTimeout(function () { if (searchOpen && searchZone === 'input') { try { inp.focus(); } catch (e) {} } }, 120);
@@ -4193,6 +4282,14 @@
         var s = scoreSearchMatch(ch.title, q);
         if (s > 0) {
           results.push({ kind: 'channel', kindRank: 2, order: i, score: s, title: ch.title, sub: 'Channel', item: ch });
+        }
+      }
+      var iptvSearchPool = allIptvChannels.length ? allIptvChannels : allIptvFavourites;
+      for (var ipi = 0; ipi < iptvSearchPool.length; ipi++) {
+        var ich = iptvSearchPool[ipi];
+        var isc = scoreSearchMatch(ich.rawTitle || ich.title, q, ich.group || 'IPTV');
+        if (isc > 0) {
+          results.push({ kind: 'iptv', kindRank: 2, order: allChannels.length + ipi, score: isc, title: ich.rawTitle || ich.title, sub: (ich.group ? ich.group + ' \u00B7 ' : '') + 'IPTV', item: ich });
         }
       }
       if (isJellyfinConfigured() && q.length >= 2) {
@@ -11070,6 +11167,8 @@
     clearTimeout(weatherBootTimer);
     clearTimeout(channelsBootTimer);
     channelsBootTimer = null;
+    clearTimeout(iptvBootTimer);
+    iptvBootTimer = null;
     clearTimeout(uncoverRefreshTimer);
     uncoverRefreshTimer = null;
     clearTimeout(haWarmTimer);
@@ -11189,6 +11288,7 @@
 
   Glasshouse.onChanged(function () {
     channelsLoaded = false;
+    iptvLoaded = false;
     loadCatalogue(null, true);
   });
 
@@ -11444,9 +11544,11 @@
             var tvInputs = orderedIn.filter(function (d) { return d.kind === 'input' && d.port > 0 && !d.tuner && !isWirelessOrMiscInput(d) && !favMap[d.id] && !(prefs.hideUnusedInputs !== false && d.unused); });
             var favChannels = orderedIn.filter(function (d) { return !!favMap[d.id]; });
             var wireless = orderedIn.filter(function (d) { return !favMap[d.id] && (d.kind === 'utility' || d.kind === 'app' || (d.kind === 'input' && isWirelessOrMiscInput(d))); });
+            var iptvPre = getIptvSectionItems();
             var tvChannels = orderedIn.filter(function (d) { return !favMap[d.id] && ((d.kind === 'input' && !!d.tuner) || d.kind === 'channel'); });
             if (tvInputs.length) { secs.push({ title: 'TV Inputs', start: items.length, count: tvInputs.length }); for (var a1 = 0; a1 < tvInputs.length; a1++) items.push(tvInputs[a1]); }
             if (favChannels.length) { secs.push({ title: 'Favorites', start: items.length, count: favChannels.length }); for (var a2 = 0; a2 < favChannels.length; a2++) items.push(favChannels[a2]); }
+            if (iptvPre.length) { secs.push({ title: 'IPTV Favourites', start: items.length, count: iptvPre.length }); for (var aip = 0; aip < iptvPre.length; aip++) items.push(iptvPre[aip]); }
             if (wireless.length) { secs.push({ title: 'Wireless & Devices', start: items.length, count: wireless.length }); for (var a3 = 0; a3 < wireless.length; a3++) items.push(wireless[a3]); }
             if (tvChannels.length) { secs.push({ title: 'Live TV & Channels', start: items.length, count: tvChannels.length }); for (var a4 = 0; a4 < tvChannels.length; a4++) items.push(tvChannels[a4]); }
           }
