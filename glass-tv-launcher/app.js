@@ -746,7 +746,16 @@
     var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
     var x = (window.innerWidth - 1920 * s) / 2;
     var y = (window.innerHeight - 1080 * s) / 2;
-    $('stage').style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + s + ')';
+    var st = $('stage');
+    if (!st) return;
+    if (Math.abs(s - 1) < 0.001 && Math.abs(x) < 1 && Math.abs(y) < 1) {
+      st.style.webkitTransform = '';
+      st.style.transform = '';
+    } else {
+      var tf = 'translate(' + x + 'px,' + y + 'px) scale(' + s + ')';
+      st.style.webkitTransform = tf;
+      st.style.transform = tf;
+    }
   }
 
   function stepPixelShift() {
@@ -1163,6 +1172,8 @@
   var DASH_NUM_KEYS = { wallpaper: true, wallRotateMin: true, startupTab: true, scenicModeSec: true, idleDimMin: true };
   var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
   var lastSyncedDash = Object.create(null);
+  var storageLoaded = false;
+  var themeGuardReset = false;
 
   function dashValueForPref(k) {
     if (DASH_BOOL_KEYS[k]) return !!prefs[k];
@@ -1171,6 +1182,7 @@
   }
 
   function syncDashboardSettingsToStorage(forceAll) {
+    if (!storageLoaded) return;
     for (var i = 0; i < DASH_SETTING_KEYS.length; i++) {
       var k = DASH_SETTING_KEYS[i];
       var v = dashValueForPref(k);
@@ -1273,6 +1285,7 @@
   }
 
   function savePrefs() {
+    if (!storageLoaded) return;
     Glasshouse.storage.set(PREFS_KEY, prefs);
     syncDashboardSettingsToStorage(false);
   }
@@ -1513,6 +1526,7 @@
       var dockChanged = false;
       var clockChanged = false;
       if (!err && all) {
+        storageLoaded = true;
         var hasV3 = !!(all[PREFS_KEY] && typeof all[PREFS_KEY] === 'object');
         var hasV2 = !hasV3 && !!(all[PREFS_V2_KEY] && typeof all[PREFS_V2_KEY] === 'object');
         var hasV1 = !hasV3 && !hasV2 && !!(all[PREFS_V1_KEY] && typeof all[PREFS_V1_KEY] === 'object');
@@ -1680,6 +1694,14 @@
           }
         }
         var dashRes = applyDashboardSettingsFromAll(all, false);
+        if (themeGuardReset) {
+          themeGuardReset = false;
+          if (prefs.theme !== 'liquid') {
+            prefs.theme = 'liquid';
+            visualChanged = true;
+            dashRes.anyChanged = true;
+          }
+        }
         if (dashRes.visualChanged) visualChanged = true;
         if (dashRes.dockChanged) dockChanged = true;
         if (dashRes.clockChanged) clockChanged = true;
@@ -10536,7 +10558,7 @@
       return;
     }
 
-    if (sleepDimModalOpen) {
+    if (typeof sleepDimModalOpen !== 'undefined' && sleepDimModalOpen) {
       var sdEl = findAttr(e.target, 'data-sdim');
       if (sdEl) {
         sleepDimModalIdx = +sdEl.getAttribute('data-sdim');
@@ -11097,11 +11119,9 @@
     jfCurtainTimer = null;
     for (var pw = 0; pw < tabPrewarmTimers.length; pw++) clearTimeout(tabPrewarmTimers[pw]);
     tabPrewarmTimers = [];
-    clearTimeout(showTimer);
     clearTimeout(frostTimer);
     if (advScrollAnim) { cancelAnimationFrame(advScrollAnim); advScrollAnim = null; }
     stopMetricsPoll();
-    showToken++;
   }
 
   function handleCovered(nowCovered) {
@@ -11360,19 +11380,22 @@
   fitStage();
   $('stageInner').addEventListener('scroll', lockStageScroll);
   $('stage').addEventListener('scroll', lockStageScroll);
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(function () {
-      cachedTabMetrics = null;
-      positionTabLens();
-      syncFrostPositions();
-    });
-  }
+  try {
+    var fr = document.fonts && (typeof document.fonts.ready === 'function' ? document.fonts.ready() : document.fonts.ready);
+    if (fr && typeof fr.then === 'function') {
+      fr.then(function () {
+        cachedTabMetrics = null;
+        positionTabLens();
+        syncFrostPositions();
+      });
+    }
+  } catch (fontErr) {}
   // Crash-recovery guard: if a previous Glass Style switch crashed the TV, reset to Liquid Glass cleanly
   try {
     if (sessionStorage.getItem('glasstv_theme_guard') === '1') {
       sessionStorage.removeItem('glasstv_theme_guard');
+      themeGuardReset = true;
       prefs.theme = 'liquid';
-      savePrefs();
     }
   } catch (e) {}
 
