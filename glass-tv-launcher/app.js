@@ -10076,7 +10076,6 @@
   }
 
   document.addEventListener('mousemove', function (e) {
-    if (!window.__GLASSHOUSE_PREVIEW__) return;
     if (pointerX !== null && Math.abs(e.clientX - pointerX) + Math.abs(e.clientY - pointerY) > 3) {
       pointerArmed = true;
     }
