@@ -484,7 +484,14 @@
   var nav = 1;         // 0=#haBtn, 1..vis.length=visible tabs, CTRL_NAV=#controlBtn
   var wheelDirection = 'vertical';
   var lastWheelAt = 0;
-  var WHEEL_STEP_MS = 150;  // the Magic Remote's wheel turns fast: about 6 tiles a second at most
+  // The Magic Remote's wheel turns fast. A spin starts slow, for control, and speeds up while it
+  // goes on, for long lists: [ms per step at first, steps at that speed, ms less per step, fastest]
+  var WHEEL_TILE = [150, 6, 10, 80];   // from about 6 tiles a second to 12
+  var WHEEL_ROW = [300, 4, 20, 140];   // from about 3 rows a second to 7
+  var WHEEL_SPIN_MS = 350;             // a longer rest, or a turn the other way, starts slow again
+  function wheelGap(pace, steps) {
+    return Math.max(pace[3], pace[0] - Math.max(0, steps - pace[1]) * pace[2]);
+  }
 
   var panelMode = '';  // '' | 'controls' | 'recents'
   var panelIndex = 0;
@@ -734,6 +741,8 @@
   var pointerX = null;
   var pointerY = null;
   var lastPointerIdleReset = 0;
+  var wheelSpin = { at: 0, down: null, tiles: 0, rows: 0 };
+  var wheelRowTop = null;  // the row the last wheel step left; null when that step was a vertical one
   var wheelHold = null;  // where the pointer was at the last wheel step
 
   var audioCtx = null;
@@ -11239,7 +11248,17 @@
     }
     resetIdleDimTimer();
     var now = Date.now();
-    if (now - lastWheelAt < WHEEL_STEP_MS) return;
+    var since = now - lastWheelAt;
+    if (now - wheelSpin.at > WHEEL_SPIN_MS || wheelSpin.down !== (step > 0)) wheelSpin.tiles = wheelSpin.rows = 0;
+    wheelSpin.at = now;
+    wheelSpin.down = step > 0;
+    if (wheelRowTop === null) {
+      if (since < wheelGap(WHEEL_ROW, wheelSpin.rows)) return;
+    } else {
+      // Sideways onto a new row: the page moves, so that step gets twice the time
+      var gap = wheelGap(WHEEL_TILE, wheelSpin.tiles);
+      if (since < gap || (since < gap * 2 && wheelRowTop !== focusedRowTop())) return;
+    }
     lastWheelAt = now;
     if (pointerX !== null) wheelHold = [pointerX, pointerY];
     if (dir === 'horizontal' || dir === 'vertical') wheelDirection = dir;
@@ -11258,7 +11277,15 @@
     } else {
       k = down ? 40 : 38;
     }
+    var byRow = (k === 38 || k === 40);
+    if (byRow) wheelSpin.rows++; else wheelSpin.tiles++;
+    wheelRowTop = byRow ? null : focusedRowTop();
     onKeyDown({ keyCode: k, preventDefault: function () {} });
+  }
+
+  function focusedRowTop() {
+    var tile = gridTiles[index];
+    return tile ? tile.offsetTop : -1;
   }
 
   if (typeof Glasshouse.onWheel === 'function') {
