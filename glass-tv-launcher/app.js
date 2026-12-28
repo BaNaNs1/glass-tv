@@ -40,6 +40,7 @@
     single[entryKey] = val;
     return lsSet(name, { order: [entryKey], map: single });
   }
+  var CUSTOM_UPLOAD_URL = 'assets/wallpapers/custom.jpg';
   function sameVal(a, b) {
     if (a === b) return true;
     try { return JSON.stringify(a) === JSON.stringify(b); } catch (e) { return false; }
@@ -1142,8 +1143,12 @@
     }
   }
 
+  function frostKey(url) {
+    return url === CUSTOM_UPLOAD_URL ? url + '#' + (prefs.customUploadSig || '') : url;
+  }
+
   function getCachedFrost(mem, name, url) {
-    var v = mem[url] || lsLru(name, url);
+    var v = mem[url] || lsLru(name, frostKey(url));
     if (v) mem[url] = v;
     return v;
   }
@@ -1183,12 +1188,12 @@
           var fk = Object.keys(frostCache);
           if (fk.length >= 2) delete frostCache[fk[0]];
           frostCache[url] = dataUrl;
-          lsLru('frost', url, dataUrl, 4);
+          lsLru('frost', frostKey(url), dataUrl, 4);
           if (dockUrl) {
             var dk = Object.keys(dockGlassCache);
             if (dk.length >= 2) delete dockGlassCache[dk[0]];
             dockGlassCache[url] = dockUrl;
-            lsLru('dock', url, dockUrl, 4);
+            lsLru('dock', frostKey(url), dockUrl, 4);
           }
           if (activeFrostUrl === url && !covered) {
             setFrostCss(dataUrl);
@@ -1323,12 +1328,16 @@
     return out;
   }
 
+  // The Jellyfin key stays in Glasshouse's own storage, which is read a moment later
   function saveLocalPrefsCache() {
-    lsSet('prefs', { prefs: prefs, recentIds: recentIds });
+    lsSet('prefs', { prefs: extend({}, prefs, { jellyfinApiKey: '' }), recentIds: recentIds });
   }
 
-  function savePrefs() {
+  // The screen is there before the saved settings are read: nothing may overwrite them until then
+  var storageRead = false;
+  function savePrefs(force) {
     saveLocalPrefsCache();
+    if (!storageRead && force !== true) return;
     Glasshouse.storage.set(PREFS_KEY, prefs);
     syncDashboardSettingsToStorage(false);
   }
@@ -1565,6 +1574,7 @@
 
   function loadStorage(done) {
     Glasshouse.storage.all(function (err, all) {
+      storageRead = true;
       var visualChanged = false;
       var dockChanged = false;
       var clockChanged = false;
@@ -1760,6 +1770,8 @@
         }
         if (prefs.customUploadSig !== sig) {
           prefs.customUploadSig = sig;
+          delete frostCache[CUSTOM_UPLOAD_URL];
+          delete dockGlassCache[CUSTOM_UPLOAD_URL];
           prefs.wallpaper = 17;
           savePrefs();
           applyThemeAndWall();
@@ -2337,20 +2349,23 @@
       var sig = computeCatalogueSig(cat);
       var firstLoad = !loaded;
       if (silent && loaded && sig === lastCatSig) {
+        scheduleChannelsBoot();
         if (cb) cb();
         return;
       }
       lsSet('cat', { sig: sig, cat: cat });
       applyCataloguePayload(cat, firstLoad, sig);
       if (cb) cb();
-
-      if (!channelsLoaded && !channelsBootTimer) {
-        channelsBootTimer = setTimeout(function () {
-          channelsBootTimer = null;
-          if (!covered && !document.hidden) loadChannels();
-        }, 2000);
-      }
+      scheduleChannelsBoot();
     });
+  }
+
+  function scheduleChannelsBoot() {
+    if (channelsLoaded || channelsBootTimer) return;
+    channelsBootTimer = setTimeout(function () {
+      channelsBootTimer = null;
+      if (!covered && !document.hidden) loadChannels();
+    }, 2000);
   }
 
   function getOrderedApps() {
@@ -11462,7 +11477,7 @@
     if (sessionStorage.getItem('glasstv_theme_guard') === '1') {
       sessionStorage.removeItem('glasstv_theme_guard');
       prefs.theme = 'liquid';
-      savePrefs();
+      savePrefs(true);
     }
   } catch (e) {}
 
@@ -11483,6 +11498,7 @@
   } else {
     loadCatalogue(null, false);
   }
+  var tabPrewarmTimers = [];
   loadStorage(function () {
     applyHaMode();
     syncMetricsWidget();
@@ -11491,7 +11507,6 @@
     }
     scheduleTabPrewarm();
   });
-  var tabPrewarmTimers = [];
   function scheduleTabPrewarm() {
     for (var i = 0; i < tabPrewarmTimers.length; i++) clearTimeout(tabPrewarmTimers[i]);
     tabPrewarmTimers = [];
