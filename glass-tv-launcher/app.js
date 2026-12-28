@@ -484,6 +484,7 @@
   var nav = 1;         // 0=#haBtn, 1..vis.length=visible tabs, CTRL_NAV=#controlBtn
   var wheelDirection = 'vertical';
   var lastWheelAt = 0;
+  var WHEEL_STEP_MS = 150;  // the Magic Remote's wheel turns fast: about 6 tiles a second at most
 
   var panelMode = '';  // '' | 'controls' | 'recents'
   var panelIndex = 0;
@@ -732,6 +733,8 @@
   var pointerArmed = false;
   var pointerX = null;
   var pointerY = null;
+  var lastPointerIdleReset = 0;
+  var wheelHold = null;  // where the pointer was at the last wheel step
 
   var audioCtx = null;
   var soundBridge = null;
@@ -5048,6 +5051,7 @@
       var row = document.createElement('button');
       row.type = 'button';
       row.className = 'scenic-row' + (mediaModalRow === i ? ' focus' : '');
+      row.setAttribute('data-media', i);
       var rightHtml = '';
       if (typeof it.toggle === 'boolean') {
         rightHtml = '<span class="scenic-switch' + (it.toggle ? ' on' : '') + '"><span class="scenic-knob"></span></span>';
@@ -10065,8 +10069,14 @@
   }
 
   // ------------------------------------------------------------------
-  // Pointer / Mouse Click Support (Desktop Preview)
+  // Pointer Support (Magic Remote on the TV, mouse in the desktop preview)
   // ------------------------------------------------------------------
+  function isDialogOpen() {
+    return wallModalOpen || scenicModalOpen || nightModalOpen || advModalOpen || mergeModalOpen || unmergeModalOpen ||
+      hideAppsModalOpen || hideHaModalOpen || svgModalOpen || themeModalOpen || statusBarModalOpen || topShelfModalOpen || topShelfUsersModalOpen ||
+      tileVisualsModalOpen || haModeModalOpen || metricsModalOpen || mediaModalOpen || colorModalOpen || variantModalOpen || inputColorModalOpen;
+  }
+
   function findAttr(el, attr) {
     while (el && el !== document.body) {
       if (el.hasAttribute && el.hasAttribute(attr)) return el;
@@ -10075,35 +10085,39 @@
     return null;
   }
 
+  // Hovering only moves the highlight. Anything that changes a setting or the page needs a click.
   document.addEventListener('mousemove', function (e) {
-    if (!window.__GLASSHOUSE_PREVIEW__) return;
+    if (covered || document.hidden || !loaded || frameModeActive || scenicModeActive || sleepDimActive) return;
     if (pointerX !== null && Math.abs(e.clientX - pointerX) + Math.abs(e.clientY - pointerY) > 3) {
       pointerArmed = true;
     }
     pointerX = e.clientX;
     pointerY = e.clientY;
+    if (wheelHold) {  // a hand that turns the wheel shakes: do not take the highlight back at once
+      if (Math.abs(e.clientX - wheelHold[0]) + Math.abs(e.clientY - wheelHold[1]) < 40) return;
+      wheelHold = null;
+    }
     if (!pointerArmed) return;
 
+    var now = Date.now();
+    if (now - lastPointerIdleReset > 1000) {
+      lastPointerIdleReset = now;
+      resetIdleDimTimer();
+    }
+
     if (wallModalOpen) {
-      var stopEl = findAttr(e.target, 'data-wrot');
-      if (stopEl) {
-        var sIdx = +stopEl.getAttribute('data-wrot');
-        if (WALL_ROTATE_INTERVALS[sIdx] !== undefined) {
-          prefs.wallRotateMin = WALL_ROTATE_INTERVALS[sIdx];
+      if (findAttr(e.target, 'data-wrot')) {
+        if (!wallRotateFocused) {
           wallRotateFocused = true;
-          savePrefs();
-          syncWallRotateTimer();
-    resetIdleDimTimer();
-    syncMetricsWidget();
           updateWallModalFocus();
-          toast('Wallpaper Auto-Rotate: ' + wallRotateLabel(prefs.wallRotateMin));
         }
         return;
       }
       var wEl = findAttr(e.target, 'data-wall');
       if (wEl) {
         var wi = +wEl.getAttribute('data-wall');
-        if (wi !== wallModalIndex) {
+        if (wi !== wallModalIndex || wallRotateFocused) {
+          wallRotateFocused = false;
           wallModalIndex = wi;
           updateWallModalFocus();
         }
@@ -10113,16 +10127,19 @@
 
     if (nightModalOpen) {
       var nEl = findAttr(e.target, 'data-night');
-      if (nEl) {
+      if (nEl && +nEl.getAttribute('data-night') !== nightModalRow) {
         nightModalRow = +nEl.getAttribute('data-night');
         renderNightModal();
       }
       return;
     }
 
+    // Other dialogs take clicks only; the tiles behind them must not react
+    if (isDialogOpen()) return;
+
     if (haDrawerOpen) {
       var hEl = findAttr(e.target, 'data-ha');
-      if (hEl) {
+      if (hEl && +hEl.getAttribute('data-ha') !== haIndex) {
         haIndex = +hEl.getAttribute('data-ha');
         updateHaFocus();
       }
@@ -10136,9 +10153,11 @@
       var rEl = findAttr(e.target, 'data-result');
       if (kEl) {
         var pos = kEl.getAttribute('data-key').split(',');
-        searchZone = 'keys'; searchRow = +pos[0]; searchCol = +pos[1];
-        renderSearchFocus();
-      } else if (rEl) {
+        if (searchZone !== 'keys' || searchRow !== +pos[0] || searchCol !== +pos[1]) {
+          searchZone = 'keys'; searchRow = +pos[0]; searchCol = +pos[1];
+          renderSearchFocus();
+        }
+      } else if (rEl && (searchZone !== 'results' || searchIndex !== +rEl.getAttribute('data-result'))) {
         searchZone = 'results'; searchIndex = +rEl.getAttribute('data-result');
         renderSearchFocus();
       }
@@ -10147,7 +10166,7 @@
 
     if (panelMode) {
       var setEl = findAttr(e.target, 'data-setting');
-      if (setEl) {
+      if (setEl && +setEl.getAttribute('data-setting') !== panelIndex) {
         panelIndex = +setEl.getAttribute('data-setting');
         updatePanelFocus();
       }
@@ -10156,58 +10175,40 @@
 
     var tileEl = findAttr(e.target, 'data-index');
     if (tileEl) {
-      zone = 'grid';
-      index = +tileEl.getAttribute('data-index');
-      updateFocus(false);
-      pointerArmed = true;
+      hoverFocus('grid', +tileEl.getAttribute('data-index'));
       return;
     }
-    if (closestId(e.target, 'haBtn')) {
-      zone = 'nav';
-      nav = 0;
-      updateFocus(false);
-      pointerArmed = true;
+    if (closestId(e.target, 'haBtn') || closestId(e.target, 'haRightBtn')) {
+      hoverFocus('nav', 0);
       return;
     }
     var tabEl = findAttr(e.target, 'data-tab');
     if (tabEl) {
-      zone = 'nav';
-      nav = navIdxForTab(+tabEl.getAttribute('data-tab'));
-      updateFocus(false);
-      pointerArmed = true;
+      hoverFocus('nav', navIdxForTab(+tabEl.getAttribute('data-tab')));
       return;
     }
     if (closestId(e.target, 'heroPlayBtn') && jfShelfActive) {
-      zone = 'hero';
-      heroFocusIdx = 0;
-      updateFocus(false);
-      pointerArmed = true;
-      return;
-    }
-    if (closestId(e.target, 'heroTimerSkipLeft') && jfShelfActive) {
-      cycleJfShelf(-1);
-      sound('select');
-      return;
-    }
-    if (closestId(e.target, 'heroTimerSkipRight') && jfShelfActive) {
-      cycleJfShelf(1);
-      sound('select');
+      hoverFocus('hero', 0);
       return;
     }
     if (closestId(e.target, 'heroTimerBar') && jfShelfActive) {
-      zone = 'hero';
-      heroFocusIdx = 1;
-      updateFocus(false);
-      pointerArmed = true;
+      hoverFocus('hero', 1);
       return;
     }
-    if (closestId(e.target, 'controlBtn')) {
-      zone = 'nav';
-      nav = CTRL_NAV;
-      updateFocus(false);
-      pointerArmed = true;
-    }
+    if (closestId(e.target, 'controlBtn')) hoverFocus('nav', CTRL_NAV);
   });
+
+  // The remote sends many moves a second: only a new target is worth a repaint
+  function hoverFocus(toZone, n) {
+    var now = toZone === 'grid' ? index : (toZone === 'nav' ? nav : heroFocusIdx);
+    if (zone === toZone && now === n) return;
+    zone = toZone;
+    if (toZone === 'grid') index = n;
+    else if (toZone === 'nav') nav = n;
+    else heroFocusIdx = n;
+    updateFocus(false);
+    pointerArmed = true;
+  }
 
   document.addEventListener('click', function (e) {
     resetIdleDimTimer();
@@ -10536,13 +10537,13 @@
       return;
     }
 
-    if (sleepDimModalOpen) {
-      var sdEl = findAttr(e.target, 'data-sdim');
-      if (sdEl) {
-        sleepDimModalIdx = +sdEl.getAttribute('data-sdim');
-        sleepDimModalActivate();
-      } else if (e.target === $('sleepDimModal')) {
-        closeSleepDimModal();
+    if (mediaModalOpen) {
+      var mdEl = findAttr(e.target, 'data-media');
+      if (mdEl) {
+        mediaModalRow = +mdEl.getAttribute('data-media');
+        mediaModalActivate(1);
+      } else if (e.target === $('mediaModal')) {
+        closeMediaModal();
       }
       return;
     }
@@ -11238,14 +11239,12 @@
     }
     resetIdleDimTimer();
     var now = Date.now();
-    if (now - lastWheelAt < 55) return;
+    if (now - lastWheelAt < WHEEL_STEP_MS) return;
     lastWheelAt = now;
+    if (pointerX !== null) wheelHold = [pointerX, pointerY];
     if (dir === 'horizontal' || dir === 'vertical') wheelDirection = dir;
     var down = step > 0;
-    var anyModal = wallModalOpen || scenicModalOpen || nightModalOpen || advModalOpen || mergeModalOpen || unmergeModalOpen ||
-      hideAppsModalOpen || hideHaModalOpen || svgModalOpen || themeModalOpen || statusBarModalOpen || topShelfModalOpen || topShelfUsersModalOpen ||
-      tileVisualsModalOpen || haModeModalOpen || metricsModalOpen || colorModalOpen || variantModalOpen ||
-      inputColorModalOpen || haDrawerOpen || !!panelMode || searchOpen;
+    var anyModal = isDialogOpen() || haDrawerOpen || !!panelMode || searchOpen;
     if (!anyModal && zone !== 'grid') {
       zone = 'grid';
       updateFocus(false);
