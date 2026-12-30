@@ -12,6 +12,7 @@
   var PREFS_V2_KEY = 'glasstv_prefs_v2';
   var PREFS_V1_KEY = 'glasstv_prefs_v1';
   var RECENTS_KEY = 'glasstv_recents_v1';
+  var CUSTOM_UPLOAD_URL = 'assets/wallpapers/custom.jpg';
   function lsGet(name) {
     try {
       var raw = typeof localStorage !== 'undefined' && localStorage.getItem('glasstv_fast_' + name + '_v1');
@@ -24,6 +25,13 @@
       localStorage.setItem('glasstv_fast_' + name + '_v1', JSON.stringify(val));
       return true;
     } catch (e) { return false; }
+  }
+  function lsClear() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      var ks = ['prefs', 'cat', 'frost', 'dock', 'wx', 'ha', 'ch'];
+      for (var i = 0; i < ks.length; i++) localStorage.removeItem('glasstv_fast_' + ks[i] + '_v1');
+    } catch (e) {}
   }
   function lsLru(name, entryKey, val, max) {
     var box = lsGet(name);
@@ -1142,9 +1150,14 @@
     }
   }
 
+  function frostKey(url) {
+    return url === CUSTOM_UPLOAD_URL ? url + '#' + (prefs.customUploadSig || '') : url;
+  }
+
   function getCachedFrost(mem, name, url) {
-    var v = mem[url] || lsLru(name, url);
-    if (v) mem[url] = v;
+    var fKey = frostKey(url);
+    var v = mem[fKey] || lsLru(name, fKey);
+    if (v) mem[fKey] = v;
     return v;
   }
 
@@ -1177,18 +1190,19 @@
       img.onload = function () {
         var curLvl = prefs.dockGlassLevel || (prefs.dockGlassFx === false ? 'off' : 'high');
         var wantDock = (curLvl === 'ultra' || curLvl === 'high');
+        var fKey = frostKey(url);
         var dataUrl = memFrost || bakeFrostFromImage(img);
         var dockUrl = wantDock ? (memDock || bakeDockRefractionFromImage(img)) : '';
         if (dataUrl) {
           var fk = Object.keys(frostCache);
-          if (fk.length >= 2) delete frostCache[fk[0]];
-          frostCache[url] = dataUrl;
-          lsLru('frost', url, dataUrl, 4);
+          if (fk.length >= 2 && !frostCache[fKey]) delete frostCache[fk[0]];
+          frostCache[fKey] = dataUrl;
+          lsLru('frost', fKey, dataUrl, 4);
           if (dockUrl) {
             var dk = Object.keys(dockGlassCache);
-            if (dk.length >= 2) delete dockGlassCache[dk[0]];
-            dockGlassCache[url] = dockUrl;
-            lsLru('dock', url, dockUrl, 4);
+            if (dk.length >= 2 && !dockGlassCache[fKey]) delete dockGlassCache[dk[0]];
+            dockGlassCache[fKey] = dockUrl;
+            lsLru('dock', fKey, dockUrl, 4);
           }
           if (activeFrostUrl === url && !covered) {
             setFrostCss(dataUrl);
@@ -1214,6 +1228,7 @@
   var DASH_NUM_KEYS = { wallpaper: true, wallRotateMin: true, startupTab: true, scenicModeSec: true, idleDimMin: true };
   var DASH_BOOL_KEYS = { showDate: true, showWeather: true, hideAppNames: true, hideUnusedInputs: true, sounds: true, showTips: true, nativeKeyboard: true, pixelShift: true, jellyfinKeepShelf: true, jfEnabled: true };
   var lastSyncedDash = Object.create(null);
+  var storageLoaded = false, themeGuardReset = false;
 
   function dashValueForPref(k) {
     if (DASH_BOOL_KEYS[k]) return !!prefs[k];
@@ -1222,6 +1237,7 @@
   }
 
   function syncDashboardSettingsToStorage(forceAll) {
+    if (!storageLoaded) return;
     for (var i = 0; i < DASH_SETTING_KEYS.length; i++) {
       var k = DASH_SETTING_KEYS[i];
       var v = dashValueForPref(k);
@@ -1323,11 +1339,14 @@
     return out;
   }
 
+  // The Jellyfin API key stays in Glasshouse storage, not localStorage
   function saveLocalPrefsCache() {
-    lsSet('prefs', { prefs: prefs, recentIds: recentIds });
+    lsSet('prefs', { prefs: extend({}, prefs, { jellyfinApiKey: '' }), recentIds: recentIds });
   }
 
+  // Wait until saved settings have been read before overwriting Glasshouse storage or cache
   function savePrefs() {
+    if (!storageLoaded) return;
     saveLocalPrefsCache();
     Glasshouse.storage.set(PREFS_KEY, prefs);
     syncDashboardSettingsToStorage(false);
@@ -1576,6 +1595,7 @@
         else if (flag === 'c') clockChanged = true;
       }
       if (!err && all) {
+        storageLoaded = true;
         var hasV3 = !!(all[PREFS_KEY] && typeof all[PREFS_KEY] === 'object');
         var hasV2 = !hasV3 && !!(all[PREFS_V2_KEY] && typeof all[PREFS_V2_KEY] === 'object');
         var hasV1 = !hasV3 && !hasV2 && !!(all[PREFS_V1_KEY] && typeof all[PREFS_V1_KEY] === 'object');
@@ -1687,12 +1707,12 @@
           }
           if (hasV3 && Array.isArray(p.customGroups)) setPref('customGroups', p.customGroups.slice(), 'd');
           if (hasV3 && typeof p.pixelShift === 'boolean') prefs.pixelShift = p.pixelShift;
-          if (hasV3 && typeof p.showWeather === 'boolean') prefs.showWeather = p.showWeather;
+          if (hasV3 && typeof p.showWeather === 'boolean') setPref('showWeather', p.showWeather, 'c');
           if (hasV3 && (p.weatherSource === 'glasshouse' || p.weatherSource === 'open-meteo')) prefs.weatherSource = p.weatherSource;
           if (hasV3 && typeof p.weatherCity === 'string') prefs.weatherCity = p.weatherCity;
           if (hasV3 && (p.weatherUnit === 'auto' || p.weatherUnit === 'c' || p.weatherUnit === 'f')) prefs.weatherUnit = p.weatherUnit;
-          if (hasV3 && typeof p.customWallpaperUrl === 'string') prefs.customWallpaperUrl = sanitizeWallpaperUrl(p.customWallpaperUrl);
-          if (hasV3 && typeof p.customUploadSig === 'string') prefs.customUploadSig = p.customUploadSig;
+          if (hasV3 && typeof p.customWallpaperUrl === 'string') setPref('customWallpaperUrl', sanitizeWallpaperUrl(p.customWallpaperUrl), 'v');
+          if (hasV3 && typeof p.customUploadSig === 'string') setPref('customUploadSig', p.customUploadSig, 'v');
           if (hasV3 && typeof p.jellyfinUrl === 'string') prefs.jellyfinUrl = sanitizeJellyfinUrl(p.jellyfinUrl);
           if (hasV3 && typeof p.jellyfinApiKey === 'string') prefs.jellyfinApiKey = sanitizeJellyfinApiKey(p.jellyfinApiKey);
           if (hasV3 && typeof p.jellyfinUser === 'string') prefs.jellyfinUser = sanitizeJellyfinUser(p.jellyfinUser);
@@ -1720,6 +1740,14 @@
           }
         }
         var dashRes = applyDashboardSettingsFromAll(all, false);
+        if (themeGuardReset) {
+          themeGuardReset = false;
+          if (prefs.theme !== 'liquid') {
+            prefs.theme = 'liquid';
+            visualChanged = true;
+            dashRes.anyChanged = true;
+          }
+        }
         if (dashRes.visualChanged) visualChanged = true;
         if (dashRes.dockChanged) dockChanged = true;
         if (dashRes.clockChanged) clockChanged = true;
@@ -1756,6 +1784,7 @@
         if (!prefs.customUploadSig) {
           prefs.customUploadSig = sig;
           Glasshouse.storage.set(PREFS_KEY, prefs);
+          saveLocalPrefsCache();
           return;
         }
         if (prefs.customUploadSig !== sig) {
@@ -1773,6 +1802,7 @@
     if (!appId) return;
     recentIds = [appId].concat(recentIds.filter(function (id) { return id !== appId; })).slice(0, 8);
     Glasshouse.storage.set(RECENTS_KEY, recentIds);
+    if (storageLoaded) saveLocalPrefsCache();
   }
 
   // ------------------------------------------------------------------
@@ -2337,20 +2367,23 @@
       var sig = computeCatalogueSig(cat);
       var firstLoad = !loaded;
       if (silent && loaded && sig === lastCatSig) {
+        scheduleChannelsBoot();
         if (cb) cb();
         return;
       }
       lsSet('cat', { sig: sig, cat: cat });
       applyCataloguePayload(cat, firstLoad, sig);
       if (cb) cb();
-
-      if (!channelsLoaded && !channelsBootTimer) {
-        channelsBootTimer = setTimeout(function () {
-          channelsBootTimer = null;
-          if (!covered && !document.hidden) loadChannels();
-        }, 2000);
-      }
+      scheduleChannelsBoot();
     });
+  }
+
+  function scheduleChannelsBoot() {
+    if (channelsLoaded || channelsBootTimer) return;
+    channelsBootTimer = setTimeout(function () {
+      channelsBootTimer = null;
+      if (!covered && !document.hidden) loadChannels();
+    }, 2000);
   }
 
   function getOrderedApps() {
@@ -4070,6 +4103,7 @@
     } else if (item.action === 'clearRecents') {
       recentIds = [];
       Glasshouse.storage.set(RECENTS_KEY, []);
+      if (storageLoaded) saveLocalPrefsCache();
       buildRecentsList();
       renderPanel();
       toast('Recent apps cleared');
@@ -6890,6 +6924,7 @@
       };
       recentIds = [];
       Glasshouse.storage.set(RECENTS_KEY, []);
+      lsClear();
       savePrefs();
       applyThemeAndWall(true, true);
       applyTileVisuals();
@@ -11283,6 +11318,7 @@
 
   if (Glasshouse.storage && typeof Glasshouse.storage.onChange === 'function') {
     Glasshouse.storage.onChange(function () {
+      if (!storageLoaded) return;
       Glasshouse.storage.all(function (err, all) {
         if (err || !all) return;
         var res = applyDashboardSettingsFromAll(all, true);
@@ -11461,8 +11497,8 @@
   try {
     if (sessionStorage.getItem('glasstv_theme_guard') === '1') {
       sessionStorage.removeItem('glasstv_theme_guard');
+      themeGuardReset = true;
       prefs.theme = 'liquid';
-      savePrefs();
     }
   } catch (e) {}
 
@@ -11483,6 +11519,7 @@
   } else {
     loadCatalogue(null, false);
   }
+  var tabPrewarmTimers = [];
   loadStorage(function () {
     applyHaMode();
     syncMetricsWidget();
@@ -11491,7 +11528,6 @@
     }
     scheduleTabPrewarm();
   });
-  var tabPrewarmTimers = [];
   function scheduleTabPrewarm() {
     for (var i = 0; i < tabPrewarmTimers.length; i++) clearTimeout(tabPrewarmTimers[i]);
     tabPrewarmTimers = [];
